@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -16,14 +16,22 @@ import { delimiter, join } from "node:path";
 import { it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-for (const mode of ["flood", "fail"]) {
+for (const mode of ["flood", "fail", "runtime", "upstream-failure"]) {
   it(`handles MITM ${mode} output without blocking or flooding the terminal`, {
     skip: process.platform === "win32",
     timeout: 15000,
   }, async (t) => {
+    if (
+      mode === "upstream-failure" &&
+      spawnSync("mitmdump", ["--version"]).error
+    ) {
+      t.skip("mitmproxy is not installed");
+      return;
+    }
     const home = mkdtempSync(join(tmpdir(), "lens-mitm-output-"));
     const pidPath = join(home, "mitm.pid");
     const servers = [
+      net.createServer((socket) => socket.end()),
       net.createServer((socket) => socket.end()),
       net.createServer((socket) => socket.end()),
       net.createServer((socket) => socket.end()),
@@ -54,14 +62,23 @@ for (const mode of ["flood", "fail"]) {
       (server) => (server.address() as AddressInfo).port,
     );
     await new Promise<void>((resolve) => servers[2].close(() => resolve()));
+    await new Promise<void>((resolve) => servers[3].close(() => resolve()));
     const bin = join(home, "bin");
     mkdirSync(bin);
     mkdirSync(join(home, ".context-lens"));
-    copyFileSync(
-      join(process.cwd(), "test/helpers/mitm-output-stub.mjs"),
-      join(bin, "mitmdump"),
-    );
-    chmodSync(join(bin, "mitmdump"), 0o755);
+    if (mode !== "upstream-failure") {
+      copyFileSync(
+        join(process.cwd(), "test/helpers/mitm-output-stub.mjs"),
+        join(bin, "mitmdump"),
+      );
+      chmodSync(join(bin, "mitmdump"), 0o755);
+    } else {
+      const addonPath = fileURLToPath(
+        new URL("../mitm_addon.py", import.meta.url),
+      );
+      copyFileSync(join(process.cwd(), "mitm_addon.py"), addonPath);
+      t.after(() => rmSync(addonPath, { force: true }));
+    }
     writeFileSync(
       join(home, ".context-lens/config.toml"),
       `[proxy]\nport = ${ports[0]}\n[ui]\nport = ${ports[1]}\n[mitm]\nport = ${ports[2]}\n`,
@@ -75,8 +92,12 @@ for (const mode of ["flood", "fail"]) {
         "--mitm",
         "--",
         process.execPath,
-        "-e",
-        'console.log("CHILD_STARTED"); process.exit(17)',
+        fileURLToPath(
+          new URL("../../test/helpers/mitm-runtime-child.mjs", import.meta.url),
+        ),
+        String(ports[2]),
+        mode,
+        String(ports[3]),
       ],
       {
         env: {
@@ -116,12 +137,37 @@ for (const mode of ["flood", "fail"]) {
         resolve(status);
       });
     });
-    if (mode === "flood") {
-      assert.equal(code, 17, output);
-      assert.match(output, /CHILD_STARTED/);
-    } else {
+    if (mode === "fail") {
       assert.equal(code, 1, output);
       assert.match(output, /fixture binding failure/);
+    } else {
+      assert.equal(code, 17, output);
+      assert.match(output, /CHILD_STARTED/);
+    }
+    if (mode === "runtime") {
+      const logPath = join(
+        home,
+        ".context-lens",
+        "logs",
+        `mitmproxy-${ports[2]}.log`,
+      );
+      const diagnostics = readFileSync(logPath, "utf8");
+      assert.match(diagnostics, /fixture upstream connection failed/);
+      assert.match(diagnostics, /fixture runtime stderr/);
+      assert.match(diagnostics, /mitmproxy exited/);
+
+      assert.doesNotMatch(
+        output,
+        /fixture upstream connection failed|fixture runtime stderr/,
+      );
+    }
+    if (mode === "upstream-failure") {
+      const diagnostics = readFileSync(
+        join(home, ".context-lens", "logs", `mitmproxy-${ports[2]}.log`),
+        "utf8",
+      );
+      assert.match(diagnostics, /error establishing server connection/);
+      assert.doesNotMatch(output, /error establishing server connection/);
     }
     assert.ok(output.length < 20000, "MITM diagnostics must remain bounded");
   });

@@ -24,6 +24,7 @@ import {
   decrementLockRefCount,
   incrementLockRefCount,
 } from "./cli/lockfile.js";
+import { MitmDiagnostics } from "./cli/mitm-diagnostics.js";
 import { checkForUpdate } from "./cli/update-check.js";
 import {
   CLI_CONSTANTS,
@@ -192,6 +193,7 @@ if (parsedArgs.commandName === "analyze") {
   let proxyProcess: ChildProcess | null = null;
   let analysisProcess: ChildProcess | null = null;
   let mitmProcess: ChildProcess | null = null;
+  let mitmDiagnosticsClosed: Promise<void> | undefined;
   let proxyReady = false;
   let analysisReady = false;
   let mitmReady = false;
@@ -404,6 +406,7 @@ if (parsedArgs.commandName === "analyze") {
 
   function startMitm(): void {
     const addonPath = mitmConfig.addonPath;
+    const diagnostics = new MitmDiagnostics(mitmConfig.port);
     console.log(
       "🔒 Starting mitmproxy (forward proxy for HTTPS interception)...",
     );
@@ -412,15 +415,19 @@ if (parsedArgs.commandName === "analyze") {
       [
         "-s",
         addonPath,
-        "--quiet",
         "--listen-port",
         String(mitmConfig.port),
         ...mitmConfig.extraArgs,
+        "--set",
+        "flow_detail=0",
+        "--set",
+        "termlog_verbosity=info",
       ],
       {
-        stdio: ["ignore", "ignore", "pipe"],
+        stdio: ["ignore", "pipe", "pipe"],
         env: {
           ...process.env,
+          PYTHONUNBUFFERED: "1",
           CONTEXT_LENS_SOURCE: resolveLensSource(
             mitmConfig.lensSource,
             commandName,
@@ -431,10 +438,30 @@ if (parsedArgs.commandName === "analyze") {
         },
       },
     );
+    console.log(`🔒 mitmproxy diagnostics: ${diagnostics.path}`);
+    diagnostics.write(
+      "stdout",
+      Buffer.from(
+        `mitmproxy started (pid ${mitmProcess.pid}, port ${mitmConfig.port})\n`,
+      ),
+    );
+    mitmDiagnosticsClosed = new Promise<void>((resolve) => {
+      mitmProcess?.once("close", (code, signal) => {
+        diagnostics.write(
+          "stderr",
+          Buffer.from(`mitmproxy exited (code ${code}, signal ${signal})\n`),
+        );
+        void diagnostics.close().then(resolve, resolve);
+      });
+    });
+    mitmProcess.stdout?.on("data", (chunk: Buffer) => {
+      diagnostics.write("stdout", chunk);
+    });
     // Capture stderr so binding errors ("address already in use") are visible.
     let mitmStderr = "";
     if (mitmProcess.stderr) {
       mitmProcess.stderr.on("data", (chunk: Buffer) => {
+        diagnostics.write("stderr", chunk);
         if (!mitmReady) {
           mitmStderr = (mitmStderr + chunk.toString()).slice(-8192);
         }
@@ -445,7 +472,7 @@ if (parsedArgs.commandName === "analyze") {
       console.error("Install it: pipx install mitmproxy");
       cleanup(1);
     });
-    mitmProcess.on("exit", (code) => {
+    mitmProcess.on("close", (code) => {
       if (!mitmReady && !captureDetached) {
         const detail = mitmStderr.trim();
         if (detail) {
@@ -708,7 +735,16 @@ if (parsedArgs.commandName === "analyze") {
       if (analysisProcess && !analysisProcess.killed) analysisProcess.kill();
     }
 
-    process.exit(exitCode);
+    if (mitmDiagnosticsClosed) {
+      // Drain final proxy output without letting slow diagnostics delay shutdown indefinitely.
+      const timeout = setTimeout(() => process.exit(exitCode), 1000);
+      void mitmDiagnosticsClosed.then(() => {
+        clearTimeout(timeout);
+        process.exit(exitCode);
+      });
+    } else {
+      process.exit(exitCode);
+    }
   }
 
   // Ignore SIGINT in the parent. Let it flow to the child (claude/codex) naturally.
