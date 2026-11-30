@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { injectSessionTagIntoProxyEnv } from "../cli-utils.js";
 import type { ToolConfig } from "../types.js";
 import { prepareBrytiDataDir as prepareBrytiDataDirDefault } from "./bryti-config.js";
+import { snapshotCaptureEnv } from "./capture-env.js";
 import { preparePiAgentDir as preparePiAgentDirDefault } from "./pi-config.js";
 
 interface PrepareBrytiOptions {
@@ -121,6 +122,14 @@ export function prepareChildLaunch(
 
   if (options.commandName === "pi") {
     env.CONTEXT_LENS_ACTIVE = "1";
+    env.CONTEXT_LENS_ORIGINAL_ENV = snapshotCaptureEnv(
+      options.baseEnv ?? process.env,
+    );
+  }
+  if (env.CONTEXT_LENS_ACTIVE === "1" && !env.CONTEXT_LENS_ORIGINAL_ENV) {
+    env.CONTEXT_LENS_ORIGINAL_ENV = snapshotCaptureEnv(
+      options.baseEnv ?? process.env,
+    );
   }
 
   let spawnCommand = options.commandName;
