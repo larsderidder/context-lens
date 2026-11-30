@@ -1,6 +1,11 @@
 #!/usr/bin/env node
 
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import {
+  type ChildProcess,
+  type StdioOptions,
+  spawn,
+  spawnSync,
+} from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -11,6 +16,7 @@ import { fileURLToPath } from "node:url";
 
 import { runAnalyze } from "./cli/analyze-command.js";
 import { backgroundStop, runBackgroundCommand } from "./cli/background.js";
+import { registerCaptureControl } from "./cli/capture-control.js";
 import { prepareChildLaunch } from "./cli/child-launch.js";
 import { runDoctor } from "./cli/doctor.js";
 import {
@@ -195,6 +201,8 @@ if (parsedArgs.commandName === "analyze") {
   let shouldShutdownServers = false;
   let cleanupDidRun = false;
   const requiresAnalysis = !noUi;
+  let captureDetached = false;
+  let attachedToServers = false;
 
   function checkBothReady(): void {
     if (proxyReady && analysisReady) {
@@ -230,10 +238,15 @@ if (parsedArgs.commandName === "analyze") {
     const allRequiredRunning =
       proxyAlreadyRunning && (!requiresAnalysis || analysisAlreadyRunning);
 
+    if (parsedArgs.attach && !allRequiredRunning) {
+      startChild(false);
+      return;
+    }
     if (allRequiredRunning) {
       console.log("🔍 Context Lens already running, attaching...");
       incrementLockRefCount();
       proxyReady = true;
+      attachedToServers = true;
       analysisReady = !requiresAnalysis || analysisAlreadyRunning;
       shouldShutdownServers = false;
       checkBothReady();
@@ -244,6 +257,7 @@ if (parsedArgs.commandName === "analyze") {
     // Clear stale lockfile if servers aren't actually running
     if (!proxyAlreadyRunning) clearStaleLockfile();
     incrementLockRefCount();
+    attachedToServers = true;
     shouldShutdownServers = true;
 
     const serverEnv = {
@@ -432,7 +446,7 @@ if (parsedArgs.commandName === "analyze") {
       cleanup(1);
     });
     mitmProcess.on("exit", (code) => {
-      if (!mitmReady) {
+      if (!mitmReady && !captureDetached) {
         const detail = mitmStderr.trim();
         if (detail) {
           console.error(`mitmproxy failed to start:\n${detail}`);
@@ -462,15 +476,27 @@ if (parsedArgs.commandName === "analyze") {
     }, 200);
   }
   // Start the child command
-  function startChild(): void {
-    const launch = prepareChildLaunch({
-      commandName,
-      commandArguments,
-      toolConfig,
-      useMitm,
-      sessionTag: randomBytes(4).toString("hex"),
-      proxyUrl: CLI_CONSTANTS.PROXY_URL,
-    });
+  function startChild(capture = true): void {
+    let launch: ReturnType<typeof prepareChildLaunch>;
+    if (capture) {
+      launch = prepareChildLaunch({
+        commandName,
+        commandArguments,
+        toolConfig,
+        useMitm,
+        sessionTag: randomBytes(4).toString("hex"),
+        proxyUrl: CLI_CONSTANTS.PROXY_URL,
+      });
+    } else {
+      launch = {
+        sessionTag: "",
+        allArgs: commandArguments,
+        spawnCommand: commandName,
+        spawnArgs: commandArguments,
+        env: { ...process.env },
+        warnings: [],
+      };
+    }
 
     if (commandName) {
       console.log(
@@ -496,10 +522,21 @@ if (parsedArgs.commandName === "analyze") {
 
     // Spawn the child process with inherited stdio and no shell. This avoids an
     // intermediate process that would break signal delivery.
+    const managedPi = capture && launch.env.CONTEXT_LENS_ACTIVE === "1";
+    let stdio: StdioOptions = "inherit";
+    if (managedPi) {
+      launch.env.CONTEXT_LENS_CONTROL = "1";
+      stdio = ["inherit", "inherit", "inherit", "ipc"];
+    }
     childProcess = spawn(launch.spawnCommand, launch.spawnArgs, {
-      stdio: "inherit",
+      stdio,
       env: launch.env,
     });
+    if (managedPi) {
+      registerCaptureControl(childProcess, mitmProcess, () => {
+        captureDetached = true;
+      });
+    }
 
     childProcess.on("error", (err) => {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") {
@@ -531,9 +568,11 @@ if (parsedArgs.commandName === "analyze") {
 
     // After 15 seconds, check whether the proxy has seen any traffic.
     // If not, print a one-time hint so the user knows something may be wrong.
-    if (requiresAnalysis) {
+    if (capture && requiresAnalysis) {
       setTimeout(() => {
-        if (cleanupDidRun) return;
+        if (cleanupDidRun || captureDetached) {
+          return;
+        }
         const req = http.get(
           `${CLI_CONSTANTS.UI_URL}/api/requests?summary=true`,
           { timeout: 2000 },
@@ -633,7 +672,10 @@ if (parsedArgs.commandName === "analyze") {
     if (cleanupDidRun) return;
     cleanupDidRun = true;
 
-    const remainingRefs = decrementLockRefCount();
+    let remainingRefs = 0;
+    if (attachedToServers) {
+      remainingRefs = decrementLockRefCount();
+    }
 
     if (mitmProcess && !mitmProcess.killed) {
       mitmProcess.kill();

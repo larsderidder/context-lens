@@ -2,6 +2,7 @@ import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { detachCapture } from "./capture-control.js";
 import { preflightCapture } from "./mitm-preflight.js";
 
 const CLI_PATH = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
@@ -100,7 +101,7 @@ function resumeOptions(args) {
   return preserved;
 }
 
-/** Register /context-lens without starting capture until the command is used. */
+/** Register capture controls without starting capture until the command is used. */
 export default function contextLens(
   pi,
   runtime = process,
@@ -112,15 +113,32 @@ export default function contextLens(
   const invocationExecArgv = [...runtime.execArgv];
 
   pi.registerCommand("context-lens", {
-    description: "Resume this session with Context Lens HTTPS capture",
+    description:
+      "Enable Context Lens capture, or use /context-lens off to disable it",
     handler: async (args, ctx) => {
-      if (args.trim()) {
-        ctx.ui.notify("Usage: /context-lens", "warning");
+      const action = args.trim() || "on";
+      if (!["on", "off", "status"].includes(action)) {
+        ctx.ui.notify("Usage: /context-lens [on|off|status]", "warning");
         return;
       }
-      if (runtime.env.CONTEXT_LENS_ACTIVE === "1") {
+      const active = runtime.env.CONTEXT_LENS_ACTIVE === "1";
+      if (action === "status") {
+        let message = "Context Lens capture is off.";
+        if (active) {
+          message =
+            "Context Lens capture is on. Use /context-lens off to disable it.";
+        }
+        ctx.ui.notify(message, "info");
+        return;
+      }
+      const enabling = action === "on";
+      if (!enabling && !active) {
+        ctx.ui.notify("Context Lens capture is already off.", "info");
+        return;
+      }
+      if (enabling && active) {
         ctx.ui.notify(
-          "This Pi process is already running through Context Lens.",
+          "This Pi process is already running through Context Lens. Use /context-lens off to disable capture.",
           "info",
         );
         return;
@@ -159,6 +177,7 @@ export default function contextLens(
       }
       restarting = true;
       let options;
+      let env;
       try {
         const launcher = invocationArgv[1];
         if (
@@ -188,53 +207,58 @@ export default function contextLens(
         }
         options = resumeOptions(invocationArgv.slice(2));
         accessSync(sessionFile, constants.R_OK);
-        accessSync(CLI_PATH, constants.R_OK);
-        const result = await pi.exec("mitmdump", ["--version"], {
-          timeout: 10000,
-        });
-        if (result.code !== 0) {
-          throw new Error("mitmdump is unavailable. Install mitmproxy first.");
+        env = Object.fromEntries(
+          Object.entries(runtime.env).filter(
+            ([, value]) => value !== undefined,
+          ),
+        );
+        if (enabling) {
+          accessSync(CLI_PATH, constants.R_OK);
+          const result = await pi.exec("mitmdump", ["--version"], {
+            timeout: 10000,
+          });
+          if (result.code !== 0) {
+            throw new Error(
+              "mitmdump is unavailable. Install mitmproxy first.",
+            );
+          }
+          await preflight(runtime.env);
+          env.CONTEXT_LENS_ACTIVE = "1";
+          env.CONTEXT_LENS_SOURCE = "pi";
+        } else {
+          const { restoreCaptureEnv } = await import(
+            "../dist/cli/capture-env.js"
+          );
+          env = restoreCaptureEnv(env);
         }
-        await preflight(runtime.env);
         if (
           !ctx.isIdle() ||
           ctx.cwd !== invocationCwd ||
           ctx.sessionManager.getSessionFile() !== sessionFile
         ) {
           throw new Error(
-            "The session changed while checking mitmproxy. Try again when idle.",
+            "The session changed while checking capture settings. Try again when idle.",
           );
+        }
+        if (!enabling) {
+          await detachCapture(runtime);
         }
       } catch (error) {
         restarting = false;
-        ctx.ui.notify(
-          `Cannot restart with Context Lens: ${error.message}`,
-          "error",
-        );
+        ctx.ui.notify(`Cannot restart Pi: ${error.message}`, "error");
         return;
       }
 
-      const argv = [
-        runtime.execPath,
-        CLI_PATH,
-        "--mitm",
-        "--",
-        runtime.execPath,
-        invocationArgv[1],
-        ...options,
-        "--session",
-        sessionFile,
-      ];
+      const argv = [runtime.execPath];
+      if (enabling) {
+        argv.push(CLI_PATH, "--mitm", "--", runtime.execPath);
+      }
+      argv.push(invocationArgv[1], ...options, "--session", sessionFile);
       if (ctx.model) {
         argv.push("--provider", ctx.model.provider, "--model", ctx.model.id);
       }
       argv.push("--thinking", pi.getThinkingLevel());
       const cwd = ctx.cwd;
-      const env = Object.fromEntries(
-        Object.entries(runtime.env).filter(([, value]) => value !== undefined),
-      );
-      env.CONTEXT_LENS_ACTIVE = "1";
-      env.CONTEXT_LENS_SOURCE = "pi";
 
       // Replace Pi only after its shutdown hooks and terminal cleanup have run.
       // Keeping the PID avoids racing the parent shell for terminal input.
@@ -249,7 +273,7 @@ export default function contextLens(
           runtime.exitCode = 1;
           console.error(`Context Lens restart failed: ${error.message}`);
           console.error(
-            `Resume the saved session ${JSON.stringify(sessionFile)} manually with the same Pi launcher and options through context-lens --mitm -- PI_LAUNCHER.`,
+            `Resume the saved session ${JSON.stringify(sessionFile)} manually with the same Pi launcher and options.`,
           );
         }
       });

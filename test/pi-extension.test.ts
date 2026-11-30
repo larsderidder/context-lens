@@ -13,6 +13,8 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { snapshotCaptureEnv } from "../src/cli/capture-env.js";
+
 const extensionUrl = new URL(
   "../../extensions/context-lens.js",
   import.meta.url,
@@ -169,6 +171,80 @@ describe("bundled Pi extension", () => {
       ];
       assert.equal(call[3].CONTEXT_LENS_SOURCE, "pi");
       assert.equal(call[3].CONTEXT_LENS_MITM_PORT, "24082");
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("resumes the same session without capture and without requiring mitmproxy", async () => {
+    const fixture = setup(async () => {
+      assert.fail("disabling must not run capture preflight");
+    });
+    fixture.runtime.env.CONTEXT_LENS_ACTIVE = "1";
+    fixture.runtime.env.CONTEXT_LENS_ORIGINAL_ENV = snapshotCaptureEnv({
+      https_proxy: "http://localhost:3128",
+      PI_CODING_AGENT_DIR: "/original/pi",
+    });
+    fixture.runtime.env.https_proxy = "http://localhost:20001";
+    fixture.runtime.env.PI_CODING_AGENT_DIR = "/temporary/pi";
+    fixture.pi.exec = async () => {
+      assert.fail("disabling must not check mitmproxy");
+    };
+    try {
+      await fixture.run("off");
+      assert.equal(fixture.calls[0], "shutdown");
+      assert.equal(fixture.calls.length, 1);
+      fixture.exit();
+      const call = fixture.calls[2] as [
+        string,
+        string,
+        string[],
+        NodeJS.ProcessEnv,
+      ];
+      assert.deepEqual(call[2], [
+        process.execPath,
+        fixture.launcher,
+        "--session",
+        fixture.session,
+        "--provider",
+        "test-provider",
+        "--model",
+        "test-model",
+        "--thinking",
+        "high",
+      ]);
+      assert.equal(call[3].https_proxy, "http://localhost:3128");
+      assert.equal(call[3].PI_CODING_AGENT_DIR, "/original/pi");
+      assert.equal(call[3].CONTEXT_LENS_ACTIVE, undefined);
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("leaves Pi open if the original routing is unavailable", async () => {
+    const fixture = setup();
+    fixture.runtime.env.CONTEXT_LENS_ACTIVE = "1";
+    try {
+      await fixture.run("off");
+      fixture.exit();
+      assert.deepEqual(fixture.calls, []);
+      assert.match(fixture.notifications[0], /Original routing is unavailable/);
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("reports capture status and handles off idempotently without restarting", async () => {
+    const fixture = setup();
+    try {
+      await fixture.run("status");
+      await fixture.run("off");
+      assert.match(fixture.notifications[0], /is off/);
+      assert.match(fixture.notifications[1], /already off/);
+      fixture.runtime.env.CONTEXT_LENS_ACTIVE = "1";
+      await fixture.run("status");
+      assert.match(fixture.notifications[2], /is on.*off/);
+      assert.deepEqual(fixture.calls, []);
     } finally {
       fixture.cleanup();
     }

@@ -45,6 +45,7 @@ export interface ParsedCliArgs {
   noUi: boolean;
   noUpdateCheck: boolean;
   useMitm: boolean;
+  attach?: boolean;
   privacyLevel?: string;
   redactPreset?: RedactPreset;
   rehydrate?: boolean;
@@ -183,6 +184,7 @@ export function parseCliArgs(args: string[]): ParsedCliArgs {
   let noUi = false;
   let noUpdateCheck = false;
   let useMitm = false;
+  let attach = false;
   let privacyLevel: string | undefined;
   let redactPreset: RedactPreset | undefined;
   let rehydrate = false;
@@ -221,6 +223,10 @@ export function parseCliArgs(args: string[]): ParsedCliArgs {
     }
     if (arg === "--mitm") {
       useMitm = true;
+      continue;
+    }
+    if (arg === "--attach") {
+      attach = true;
       continue;
     }
     if (arg === "--redact") {
@@ -301,6 +307,22 @@ export function parseCliArgs(args: string[]): ParsedCliArgs {
   const commandArguments =
     commandStartIndex >= 0 ? args.slice(commandStartIndex + 1) : [];
 
+  if (
+    attach &&
+    (!commandName ||
+      ["background", "stop", "doctor", "analyze"].includes(commandName))
+  ) {
+    return {
+      showHelp,
+      showVersion,
+      noOpen,
+      noUi,
+      noUpdateCheck,
+      useMitm,
+      commandArguments: [],
+      error: "Error: --attach requires a tool or command to launch",
+    };
+  }
   if (explicitSeparator && !rawCommand && !showHelp && !showVersion) {
     return {
       showHelp,
@@ -324,6 +346,7 @@ export function parseCliArgs(args: string[]): ParsedCliArgs {
     noUi,
     noUpdateCheck,
     useMitm,
+    attach,
     privacyLevel,
     redactPreset,
     rehydrate,
@@ -356,6 +379,7 @@ export function formatHelpText(): string {
     `  --no-open         Don't auto-open ${UI_URL}`,
     "  --no-ui           Run proxy only, without analysis or web UI",
     "  --mitm            Force mitmproxy interception, mainly for Pi subscription models",
+    "  --attach          Capture only if servers are running; otherwise launch the tool normally",
     "",
     "Examples:",
     "  context-lens claude",
