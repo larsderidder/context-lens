@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { estimateCost as sharedEstimateCost } from "@contextio/core";
 import {
   detectApiFormat,
   detectProvider,
@@ -202,39 +203,25 @@ describe("Gemini support", () => {
       assert.equal(cost, 0.5);
     });
 
-    it("calculates cache read cost at 25% for Gemini models", () => {
-      // Gemini 2.5 Pro: base input = $1.25/M
-      // 5775 non-cached input @ $1.25/M = $0.00721875
-      // 196461 cache read @ $0.3125/M (25% of $1.25) = $0.061394...
-      // Total input cost ~ $0.068613
-      const cost = estimateCost("gemini-2.5-pro", 5775, 0, 196461, 0);
-      assert.ok(cost !== null);
-      // 5775 * 1.25 / 1M + 196461 * 1.25 * 0.25 / 1M
-      // = 0.00721875 + 0.06139406... = 0.068613 (rounded to 6 dp)
-      assert.equal(cost, 0.068613);
-    });
-
-    it("applies cache pricing to reduce cost vs full-price input", () => {
-      // 202236 total input, 196461 cached, 5775 non-cached
-      // With cache: 5775 * 1.25/1M + 196461 * 0.3125/1M = $0.068613
-      // Without cache: 202236 * 1.25/1M = $0.252795
-      const withCache = estimateCost("gemini-2.5-pro", 5775, 0, 196461, 0);
-      const withoutCache = estimateCost("gemini-2.5-pro", 202236, 0, 0, 0);
-      assert.ok(withCache !== null && withoutCache !== null);
-      assert.ok(withCache < withoutCache, "cached cost should be lower");
-      // Cache should save roughly 73% on input cost
-      const savings = 1 - withCache / withoutCache;
-      assert.ok(
-        savings > 0.7,
-        `savings should be > 70%, got ${(savings * 100).toFixed(1)}%`,
+    it("delegates Gemini cache-read pricing to the shared catalog", () => {
+      assert.equal(
+        estimateCost("gemini-2.5-pro", 0, 0, 1_000_000),
+        sharedEstimateCost("gemini-2.5-pro", 0, 0, 1_000_000),
       );
     });
 
-    it("does not charge for Gemini cache writes", () => {
-      // Gemini has no per-request cache write billing
-      const withWrites = estimateCost("gemini-2.5-pro", 100_000, 0, 0, 50_000);
-      const withoutWrites = estimateCost("gemini-2.5-pro", 100_000, 0, 0, 0);
-      assert.equal(withWrites, withoutWrites);
+    it("delegates mixed fresh/cache pricing to the shared catalog", () => {
+      assert.equal(
+        estimateCost("gemini-2.5-pro", 5775, 0, 196461, 0),
+        sharedEstimateCost("gemini-2.5-pro", 5775, 0, 196461, 0),
+      );
+    });
+
+    it("preserves shared policy for Gemini cache writes", () => {
+      assert.equal(
+        estimateCost("gemini-2.5-pro", 100_000, 0, 0, 50_000),
+        sharedEstimateCost("gemini-2.5-pro", 100_000, 0, 0, 50_000),
+      );
     });
   });
 

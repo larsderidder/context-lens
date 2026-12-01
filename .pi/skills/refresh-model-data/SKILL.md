@@ -46,4 +46,4 @@ node --import ./test/helpers/isolated-home.mjs --test --experimental-test-isolat
 
 Use reload fixtures to check refreshed context limits and health metadata while preserving historical costs and privacy retention. A new catalog price alone does not justify repricing earlier requests.
 
-When shared data changes, pack the canonical build and run Lens consumer tests against it in an isolated installation, in addition to the published dependency. Keep the normal manifest and registry resolution unchanged until publication. Lens model tests verify delegation to the shared estimator; exact provider prices belong in Contextio's catalog tests.
+When shared data changes, pack the canonical build and run the full Lens backend suite against it in an isolated installation, in addition to the published dependency. A model-only subset misses price assumptions in provider and store tests. Keep the normal manifest and registry resolution unchanged until publication. Lens model tests verify delegation to the shared estimator; exact provider prices belong in Contextio's catalog tests.
