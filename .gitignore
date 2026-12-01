@@ -50,4 +50,9 @@ reference/
 .claude/
 .aider*
 .idea/
-.pi/
+.pi/*
+!.pi/skills/
+.pi/skills/*
+!.pi/skills/refresh-context-lens/
+!.pi/skills/refresh-model-data/
+!.pi/skills/refresh-usage-accounting/

@@ -435,6 +435,7 @@ export class Store {
 
     // Validate estimation accuracy before overriding with actuals
     const actualInputTokens =
+      usage.contextInputTokens ??
       usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
     if (usage.hasInputTokens || actualInputTokens > 0) {
       const estimated = contextInfo.totalTokens;
@@ -469,7 +470,7 @@ export class Store {
     if (usage.hasInputTokens) {
       inputTok = usage.inputTokens;
     }
-    const outputTok = usage.outputTokens;
+    const outputTok = usage.billedOutputTokens ?? usage.outputTokens;
     const needsPpqPricing = isSuccessResponse && isPpqTarget(meta?.targetUrl);
     let costUsd: number | null = 0;
     if (needsPpqPricing) {
@@ -477,12 +478,20 @@ export class Store {
       costUsd = null;
     } else if (isSuccessResponse) {
       costUsd = estimateCost(
-        contextInfo.model,
+        usage.model ?? contextInfo.model,
         inputTok,
         outputTok,
         usage.cacheReadTokens,
         usage.cacheWriteTokens,
       );
+      // The installed core estimator has one write rate, not lifetime tiers.
+      // Do not label its short-TTL subtotal as a complete long-TTL bill.
+      if (
+        (usage.cacheWrite1hTokens ?? 0) > 0 ||
+        (usage.cacheWrite12hTokens ?? 0) > 0
+      ) {
+        costUsd = null;
+      }
     }
 
     const entry: CapturedEntry = {
@@ -655,16 +664,7 @@ export class Store {
       this.appendToState(entry, conversationId);
     }
     if (needsPpqPricing) {
-      // PPQ has one input rate; keep its OpenAI input count inclusive of cache.
-      let ppqInputTok = inputTok;
-      if (
-        usage.hasInputTokens &&
-        (contextInfo.provider === "openai" ||
-          contextInfo.provider === "chatgpt")
-      ) {
-        ppqInputTok += usage.cacheReadTokens;
-      }
-      void this.resolvePpqCost(entry, ppqInputTok, outputTok).catch(() => {
+      void this.resolvePpqCost(entry, inputTok, outputTok, usage).catch(() => {
         console.warn("PPQ cost update failed");
       });
     }
@@ -676,14 +676,30 @@ export class Store {
     entry: CapturedEntry,
     inputTokens: number,
     outputTokens: number,
+    usage: ReturnType<typeof parseResponseUsage>,
   ): Promise<void> {
     try {
-      const pricing = await this.ppqPricingLookup(entry.contextInfo.model);
+      const pricing = await this.ppqPricingLookup(
+        usage.model ?? entry.contextInfo.model,
+      );
       // A reset, deletion or eviction may have removed the entry while fetching.
       if (!this.capturedRequests.includes(entry)) {
         return;
       }
-      entry.costUsd = estimatePpqCost(pricing, inputTokens, outputTokens);
+      if (
+        (usage.cacheWrite1hTokens ?? 0) > 0 ||
+        (usage.cacheWrite12hTokens ?? 0) > 0
+      ) {
+        entry.costUsd = null;
+      } else {
+        entry.costUsd = estimatePpqCost(
+          pricing,
+          inputTokens,
+          outputTokens,
+          usage.cacheReadTokens,
+          usage.cacheWriteTokens,
+        );
+      }
     } catch {
       // Custom lookup failures also mean unknown, never generic or zero pricing.
     }
@@ -967,6 +983,7 @@ export class Store {
     for (const entry of this.capturedRequests) {
       const usage = parseResponseUsage(entry.response);
       const actual =
+        usage.contextInputTokens ??
         usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
       if (
         (usage.hasInputTokens || actual > 0) &&
@@ -1393,6 +1410,12 @@ export class Store {
         cache_read_input_tokens: usage.cacheReadTokens,
         cache_creation_input_tokens: usage.cacheWriteTokens,
         thinking_tokens: usage.thinkingTokens,
+        context_input_tokens: usage.contextInputTokens,
+        billed_output_tokens: usage.billedOutputTokens,
+        cache_write_5m_tokens: usage.cacheWrite5mTokens,
+        cache_write_1h_tokens: usage.cacheWrite1hTokens,
+        cache_write_30m_tokens: usage.cacheWrite30mTokens,
+        cache_write_12h_tokens: usage.cacheWrite12hTokens,
       },
       model: usage.model,
       // Version 1 stores fresh input with additive cache counts.

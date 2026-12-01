@@ -7,39 +7,66 @@
 
 import type { Tiktoken } from "js-tiktoken";
 
-/**
- * Map model name prefixes to tiktoken encoding names.
- *
- * Order: most specific first (longest prefix match wins).
- *
- * - cl100k_base: GPT-4, GPT-3.5-turbo, Claude (approximation)
- * - o200k_base: GPT-4o, GPT-4.1, GPT-5, o1, o3, o4
- *
- * Anthropic hasn't published their tokenizer, but cl100k_base is a
- * reasonable approximation (~5-10% off). Still much better than chars/4.
- *
- * Gemini models also use a proprietary tokenizer; cl100k_base is used
- * as a best-effort approximation.
- */
-const MODEL_ENCODING_MAP: [string, string][] = [
-  // OpenAI: o200k_base models
-  ["gpt-5", "o200k_base"],
-  ["gpt-4.1", "o200k_base"],
-  ["gpt-4o", "o200k_base"],
-  ["o4-", "o200k_base"],
-  ["o3-", "o200k_base"],
-  ["o3", "o200k_base"],
-  ["o1-", "o200k_base"],
-  ["o1", "o200k_base"],
-  // OpenAI: cl100k_base models
-  ["gpt-4-turbo", "cl100k_base"],
-  ["gpt-4", "cl100k_base"],
-  ["gpt-3.5", "cl100k_base"],
-  // Anthropic: cl100k_base as approximation
-  ["claude-", "cl100k_base"],
-  // Gemini: cl100k_base as approximation
-  ["gemini-", "cl100k_base"],
+export interface TokenizerPolicy {
+  family: string;
+  status: "verified" | "approximate" | "unverified";
+  encoding: "cl100k_base" | "o200k_base";
+  evidence: string;
+}
+
+const OPENAI_MAPPING =
+  "https://raw.githubusercontent.com/openai/tiktoken/main/tiktoken/model.py";
+
+// Only OpenAI's maintained mapping establishes an encoding. Other selections
+// are estimation policies, not claims about the provider's vocabulary.
+const TOKENIZER_POLICIES: (TokenizerPolicy & { pattern: RegExp })[] = [
+  {
+    family: "gpt-6",
+    pattern: /^gpt-6(?:[.-]|$)/,
+    status: "unverified",
+    encoding: "cl100k_base",
+    evidence: `${OPENAI_MAPPING}: no GPT-6 mapping; issue 608/PR 616 do not establish one`,
+  },
+  {
+    family: "openai-o200k",
+    pattern:
+      /^(?:gpt-5(?:[.:-]|$)|(?:gpt-4\.1|gpt-4o|chatgpt-4o|o1|o3|o4-mini)(?:[-:]|$)|gpt-4\.5-)/,
+    status: "verified",
+    encoding: "o200k_base",
+    evidence: OPENAI_MAPPING,
+  },
+  {
+    family: "openai-cl100k",
+    pattern: /^(?:gpt-4|gpt-3\.5|gpt-35-turbo)(?:[-:]|$)/,
+    status: "verified",
+    encoding: "cl100k_base",
+    evidence: OPENAI_MAPPING,
+  },
+  ...["claude", "gemini", "minimax", "glm", "qwen"].map((family) => ({
+    family,
+    pattern: new RegExp(`^${family}(?:[0-9.-]|$)`),
+    status: "approximate" as const,
+    encoding: "cl100k_base" as const,
+    evidence:
+      "No provider vocabulary is bundled; cl100k is a surrogate without an accuracy guarantee",
+  })),
 ];
+
+/** Resolve an explicit policy, or expose an unreviewed model family as null. */
+export function getTokenizerPolicy(model: string): TokenizerPolicy | null {
+  let normalized = model.toLowerCase().split("/").at(-1) ?? "";
+  if (normalized.startsWith("ft:")) {
+    normalized = normalized.slice(3);
+  }
+  const policy = TOKENIZER_POLICIES.find(({ pattern }) =>
+    pattern.test(normalized),
+  );
+  if (!policy) {
+    return null;
+  }
+  const { family, status, encoding, evidence } = policy;
+  return { family, status, encoding, evidence };
+}
 
 /** Cached encoder instances keyed by encoding name. */
 const encoderCache = new Map<string, Tiktoken>();
@@ -50,16 +77,21 @@ const loadingPromises = new Map<string, Promise<Tiktoken>>();
 /** Whether the tokenizer has been initialized (at least one encoding loaded). */
 let initialized = false;
 
-/**
- * Resolve a model string to an encoding name.
- */
+const warnedModels = new Set<string>();
+
+/** Surface unverified selections once, without logging request content. */
 function getEncodingForModel(model: string): string {
-  const lower = model.toLowerCase();
-  for (const [prefix, encoding] of MODEL_ENCODING_MAP) {
-    if (lower.includes(prefix)) return encoding;
+  const policy = getTokenizerPolicy(model);
+  if ((!policy || policy.status === "unverified") && !warnedModels.has(model)) {
+    // Bound warning state even when captures contain arbitrary model names.
+    if (warnedModels.size < 100) {
+      warnedModels.add(model);
+      console.warn(
+        "Unverified tokenizer mapping; using cl100k_base as an estimate",
+      );
+    }
   }
-  // Default fallback: cl100k_base (most widely applicable)
-  return "cl100k_base";
+  return policy?.encoding ?? "cl100k_base";
 }
 
 /**
@@ -68,7 +100,7 @@ function getEncodingForModel(model: string): string {
  */
 async function loadEncoding(encoding: string): Promise<Tiktoken> {
   const { Tiktoken } = await import("js-tiktoken/lite");
-  let ranks: any;
+  let ranks: ConstructorParameters<typeof Tiktoken>[0];
 
   switch (encoding) {
     case "o200k_base":
@@ -127,11 +159,10 @@ export async function initTokenizer(): Promise<void> {
 }
 
 /**
- * Count tokens for a string using the appropriate encoding for the model.
- *
- * If the tokenizer hasn't been initialized yet (or loading failed), falls
- * back to chars/4. The model parameter is optional; when omitted, uses
- * cl100k_base.
+ * Estimate text tokens using the model's explicit tokenizer policy.
+ * Unknown and unverified mappings use a cl100k surrogate and emit a warning.
+ * Before initialization or on loading failure, falls back to chars/4.
+ * JSON framing and provider-rendered context can differ from these text counts.
  *
  * This is synchronous when encoders are preloaded (the normal case after
  * initTokenizer()). The encoder lookup is a Map.get(), and encoding is

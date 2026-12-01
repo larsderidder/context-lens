@@ -5,6 +5,14 @@ export interface ParsedResponseUsage {
   cacheReadTokens: number;
   cacheWriteTokens: number;
   thinkingTokens: number;
+  /** Prompt size, distinct from billed input when Gemini adds tool-use prompts. */
+  contextInputTokens?: number;
+  /** Gemini bills thoughts in addition to candidates; OpenAI output includes them. */
+  billedOutputTokens?: number;
+  cacheWrite5mTokens?: number;
+  cacheWrite1hTokens?: number;
+  cacheWrite30mTokens?: number;
+  cacheWrite12hTokens?: number;
   model: string | null;
   finishReasons: string[];
   stream: boolean;
@@ -32,29 +40,45 @@ function* parseSseEvents(chunks: string): Generator<any> {
 function applyGeminiUsage(
   usageMetadata: any,
   result: ParsedResponseUsage,
+  accumulator: UsageAccumulator,
 ): void {
   const prompt = usageMetadata.promptTokenCount;
   const cached = usageMetadata.cachedContentTokenCount;
-  if (prompt != null || cached != null) {
-    const total = prompt ?? result.inputTokens + result.cacheReadTokens;
+  const toolPrompt = usageMetadata.toolUsePromptTokenCount;
+  if (prompt != null || cached != null || toolPrompt != null) {
+    const total = prompt ?? accumulator.geminiPromptTokens ?? 0;
+    accumulator.geminiPromptTokens = total;
+    accumulator.geminiToolTokens =
+      toolPrompt ?? accumulator.geminiToolTokens ?? 0;
     result.cacheReadTokens = cached ?? result.cacheReadTokens;
-    result.inputTokens = Math.max(0, total - result.cacheReadTokens);
+    result.inputTokens = Math.max(
+      0,
+      total + accumulator.geminiToolTokens - result.cacheReadTokens,
+    );
+    result.contextInputTokens = usageMetadata.initialPromptTokenCount ?? total;
     result.hasInputTokens ||= prompt != null;
-  }
-  if (usageMetadata.candidatesTokenCount != null) {
-    result.outputTokens = usageMetadata.candidatesTokenCount;
-  } else if (usageMetadata.totalTokenCount != null) {
-    result.outputTokens =
-      usageMetadata.totalTokenCount -
-      (prompt ?? result.inputTokens + result.cacheReadTokens);
   }
   result.thinkingTokens =
     usageMetadata.thoughtsTokenCount ?? result.thinkingTokens;
+  if (usageMetadata.candidatesTokenCount != null) {
+    result.outputTokens = usageMetadata.candidatesTokenCount;
+  } else if (usageMetadata.totalTokenCount != null) {
+    result.outputTokens = Math.max(
+      0,
+      usageMetadata.totalTokenCount -
+        (prompt ?? accumulator.geminiPromptTokens ?? 0) -
+        (accumulator.geminiToolTokens ?? 0) -
+        result.thinkingTokens,
+    );
+  }
+  result.billedOutputTokens = result.outputTokens + result.thinkingTokens;
 }
 
 interface UsageAccumulator {
   inclusiveInputTokens?: number;
   openai?: boolean;
+  geminiToolTokens?: number;
+  geminiPromptTokens?: number;
 }
 
 /**
@@ -67,10 +91,29 @@ function applyUsageDetails(
   accumulator: UsageAccumulator,
 ): void {
   const input = usage.input_tokens ?? usage.prompt_tokens;
-  const cached =
-    usage.prompt_tokens_details?.cached_tokens ??
-    usage.input_tokens_details?.cached_tokens;
-  if (cached != null || usage.prompt_tokens != null || accumulator.openai) {
+  const details = usage.input_tokens_details ?? usage.prompt_tokens_details;
+  const cached = details?.cached_tokens;
+  const written = details?.cache_write_tokens;
+  const lifetime = details?.cache_write_tokens_details;
+  result.cacheWrite30mTokens =
+    lifetime?.ttl_30m_tokens ??
+    usage.cache_write_30m_tokens ??
+    result.cacheWrite30mTokens;
+  result.cacheWrite12hTokens =
+    lifetime?.ttl_12h_tokens ??
+    usage.cache_write_12h_tokens ??
+    result.cacheWrite12hTokens;
+  result.cacheWrite5mTokens =
+    usage.cache_creation?.ephemeral_5m_input_tokens ??
+    usage.cache_write_5m_tokens ??
+    result.cacheWrite5mTokens;
+  result.cacheWrite1hTokens =
+    usage.cache_creation?.ephemeral_1h_input_tokens ??
+    usage.cache_write_1h_tokens ??
+    result.cacheWrite1hTokens;
+  result.cacheWriteTokens =
+    written ?? usage.cache_creation_input_tokens ?? result.cacheWriteTokens;
+  if (details != null || usage.prompt_tokens != null || accumulator.openai) {
     accumulator.openai = true;
     accumulator.inclusiveInputTokens =
       input ?? accumulator.inclusiveInputTokens;
@@ -78,7 +121,9 @@ function applyUsageDetails(
     if (accumulator.inclusiveInputTokens != null) {
       result.inputTokens = Math.max(
         0,
-        accumulator.inclusiveInputTokens - result.cacheReadTokens,
+        accumulator.inclusiveInputTokens -
+          result.cacheReadTokens -
+          result.cacheWriteTokens,
       );
       result.hasInputTokens = true;
     }
@@ -99,8 +144,12 @@ function applyUsageDetails(
     result.thinkingTokens;
   result.cacheReadTokens =
     cached ?? usage.cache_read_input_tokens ?? result.cacheReadTokens;
-  result.cacheWriteTokens =
-    usage.cache_creation_input_tokens ?? result.cacheWriteTokens;
+  if (usage.context_input_tokens != null) {
+    result.contextInputTokens = usage.context_input_tokens;
+  }
+  if (usage.billed_output_tokens != null) {
+    result.billedOutputTokens = usage.billed_output_tokens;
+  }
 }
 
 /**
@@ -193,7 +242,7 @@ export function parseResponseUsage(responseData: any): ParsedResponseUsage {
   // Gemini usageMetadata (direct or inside Code Assist wrapper .response)
   const geminiMeta =
     responseData.usageMetadata ?? responseData.response?.usageMetadata;
-  if (geminiMeta) applyGeminiUsage(geminiMeta, result);
+  if (geminiMeta) applyGeminiUsage(geminiMeta, result, accumulator);
 
   result.model =
     responseData.model ||
@@ -245,7 +294,7 @@ function parseStreamingUsage(
 
     // Gemini streaming: usageMetadata (direct or inside Code Assist wrapper)
     const geminiMeta = parsed.usageMetadata || parsed.response?.usageMetadata;
-    if (geminiMeta) applyGeminiUsage(geminiMeta, result);
+    if (geminiMeta) applyGeminiUsage(geminiMeta, result, accumulator);
 
     // Model resolution (all providers, single || chain)
     result.model =
@@ -255,6 +304,15 @@ function parseStreamingUsage(
       parsed.response?.modelVersion ||
       parsed.model ||
       result.model;
+    // Terminal Responses usage is authoritative, not another additive snapshot.
+    if (
+      parsed.response?.usage &&
+      ["response.completed", "response.incomplete", "response.failed"].includes(
+        parsed.type,
+      )
+    ) {
+      break;
+    }
   }
   return result;
 }

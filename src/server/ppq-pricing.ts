@@ -1,12 +1,20 @@
 import * as v from "valibot";
 
 const PriceSchema = v.pipe(v.number(), v.finite(), v.minValue(0));
+const PricingSchema = v.object({
+  type: v.optional(v.literal("per_token")),
+  currency: v.optional(v.literal("USD")),
+  input_per_1M_tokens: PriceSchema,
+  output_per_1M_tokens: PriceSchema,
+  cache_read_per_1M_tokens: v.optional(v.nullable(PriceSchema)),
+  cache_write_per_1M_tokens: v.optional(v.nullable(PriceSchema)),
+  reasoning_per_1M_tokens: v.optional(v.nullable(PriceSchema)),
+  image_input_per_1M_tokens: v.optional(v.nullable(PriceSchema)),
+});
 const ModelSchema = v.object({
   id: v.pipe(v.string(), v.minLength(1)),
-  pricing: v.object({
-    input_per_1M_tokens: PriceSchema,
-    output_per_1M_tokens: PriceSchema,
-  }),
+  aliases: v.optional(v.array(v.string()), []),
+  pricing: PricingSchema,
 });
 const ModelsSchema = v.object({ data: v.array(v.unknown()) });
 
@@ -54,7 +62,14 @@ export function createPpqPricingLookup(
       for (const row of result.output.data) {
         const model = v.safeParse(ModelSchema, row);
         if (model.success) {
-          prices.set(model.output.id, model.output.pricing);
+          const { id, aliases, pricing } = model.output;
+          prices.set(id, pricing);
+          for (const alias of aliases) {
+            // Exact IDs always win over aliases, regardless of feed order.
+            if (!prices.has(alias)) {
+              prices.set(alias, pricing);
+            }
+          }
         }
       }
     } catch {
@@ -69,25 +84,44 @@ export function createPpqPricingLookup(
   };
 }
 
-/** PPQ prices are USD per million tokens, not per token. */
+/** USD per million tokens; input is fresh, output includes billed reasoning. */
 export function estimatePpqCost(
   pricing: PpqPricing | null,
   inputTokens: number,
   outputTokens: number,
+  cacheReadTokens = 0,
+  cacheWriteTokens = 0,
 ): number | null {
-  const result = v.safeParse(ModelSchema.entries.pricing, pricing);
+  const result = v.safeParse(PricingSchema, pricing);
   if (
     !result.success ||
-    !Number.isFinite(inputTokens) ||
-    !Number.isFinite(outputTokens) ||
-    inputTokens < 0 ||
-    outputTokens < 0
+    [inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens].some(
+      (count) => !Number.isFinite(count) || count < 0,
+    )
   ) {
     return null;
   }
+  // PPQ documents null cached rates as ordinary input billing, not free usage.
+  const rates = result.output;
+  // Aggregate input/output counts cannot price distinct reasoning or image rates.
+  // Stay unknown rather than present a base-rate subtotal as the complete bill.
+  if (
+    (rates.reasoning_per_1M_tokens != null &&
+      rates.reasoning_per_1M_tokens !== rates.output_per_1M_tokens) ||
+    (rates.image_input_per_1M_tokens != null &&
+      rates.image_input_per_1M_tokens !== rates.input_per_1M_tokens)
+  ) {
+    return null;
+  }
+  const readRate = rates.cache_read_per_1M_tokens ?? rates.input_per_1M_tokens;
+  const writeRate =
+    rates.cache_write_per_1M_tokens ?? rates.input_per_1M_tokens;
   const cost =
-    (inputTokens / 1_000_000) * result.output.input_per_1M_tokens +
-    (outputTokens / 1_000_000) * result.output.output_per_1M_tokens;
+    (inputTokens * rates.input_per_1M_tokens +
+      outputTokens * rates.output_per_1M_tokens +
+      cacheReadTokens * readRate +
+      cacheWriteTokens * writeRate) /
+    1_000_000;
   if (!Number.isFinite(cost)) {
     return null;
   }

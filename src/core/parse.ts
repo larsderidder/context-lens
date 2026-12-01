@@ -86,7 +86,7 @@ function parseResponsesItem(
       typeof item.output === "string"
         ? item.output
         : JSON.stringify(item.output || "");
-    const tokens = estimateTokens(output, model);
+    const tokens = estimateTokens(item.output ?? "", model);
     const block: ContentBlock = {
       type: "tool_result",
       tool_use_id: item.call_id || "",
@@ -312,7 +312,14 @@ export function parseContextInfo(
         for (const part of parts) {
           if (part.text) {
             textParts.push(part.text);
-            contentBlocks.push({ type: "text", text: part.text });
+            if (part.thought) {
+              contentBlocks.push({
+                type: "thinking",
+                thinking: part.text,
+              } as any);
+            } else {
+              contentBlocks.push({ type: "text", text: part.text });
+            }
           } else if (part.functionCall) {
             contentBlocks.push({
               type: "tool_use",

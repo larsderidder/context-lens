@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { estimateCost as sharedEstimateCost } from "@contextio/core";
 
 import { estimateCost, getContextLimit } from "../src/core.js";
 
@@ -112,13 +113,12 @@ describe("estimateCost", () => {
     assert.equal(cost, 2.5875);
   });
 
-  it("ignores cache tokens for non-Claude models", () => {
-    // GPT-4o-mini doesn't have cache pricing in our model
-    // Should only charge for input/output, not cache
+  it("delegates non-Claude cache billing to the shared estimator", () => {
     const cost = estimateCost("gpt-4o-mini", 100_000, 10_000, 50_000, 50_000);
-    // 100K input @ $0.15/M = $0.015, 10K output @ $0.60/M = $0.006
-    // Cache tokens should not add cost
-    assert.equal(cost, 0.021);
+    assert.equal(
+      cost,
+      sharedEstimateCost("gpt-4o-mini", 100_000, 10_000, 50_000, 50_000),
+    );
   });
 
   it("calculates cost for gpt-4.1", () => {
@@ -142,22 +142,22 @@ describe("estimateCost", () => {
     );
   });
 
-  it("calculates cost for gemini-2.5-pro", () => {
-    // 100K input @ $1.25/M + 10K output @ $10/M = $0.125 + $0.10 = $0.225
-    const cost = estimateCost("gemini-2.5-pro", 100_000, 10_000);
-    assert.equal(cost, 0.225);
+  it("delegates stable Gemini Pro alias pricing to the shared estimator", () => {
+    assert.equal(
+      estimateCost("gemini-2.5-pro", 100_000, 10_000),
+      sharedEstimateCost("gemini-2.5-pro", 100_000, 10_000),
+    );
   });
 
-  it("calculates cost for gemini-2.5-flash", () => {
-    // 1M input @ $0.30/M + 100K output @ $2.50/M = $0.30 + $0.25 = $0.55
-    const cost = estimateCost("gemini-2.5-flash", 1_000_000, 100_000);
-    assert.equal(cost, 0.55);
+  it("delegates stable Gemini Flash alias pricing to the shared estimator", () => {
+    assert.equal(
+      estimateCost("gemini-2.5-flash", 1_000_000, 100_000),
+      sharedEstimateCost("gemini-2.5-flash", 1_000_000, 100_000),
+    );
   });
 
-  it("matches gemini-2.5-flash before gemini-2.5 (specificity ordering)", () => {
-    const flashCost = estimateCost("gemini-2.5-flash", 1_000_000, 0) ?? 0;
-    const proCost = estimateCost("gemini-2.5-pro", 1_000_000, 0) ?? 0;
-    assert.ok(flashCost < proCost, "flash should be cheaper than pro");
+  it("exports the shared pricing policy without a second local catalog", () => {
+    assert.equal(estimateCost, sharedEstimateCost);
   });
 
   it("calculates cost for claude-sonnet-4.5", () => {

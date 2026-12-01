@@ -80,6 +80,7 @@ test('compare does not award a cheapest winner when a session cost is unknown', 
   const payload = structuredClone(capture)
   payload.source = 'unknown-cost-session'
   payload.body.model = 'unpriced-browser-model'
+  payload.response.model = 'unpriced-browser-model'
   payload.body.system = 'Independent unknown-cost session.'
   payload.body.messages = [{ role: 'user', content: 'Independent cost fixture.' }]
   expect((await request.post('/api/ingest', { data: payload })).ok()).toBe(true)
@@ -98,6 +99,7 @@ test('compare does not award a cheapest winner when a session cost is unknown', 
 test('unknown turn pricing stays unknown in session totals', async ({ page, request }) => {
   const payload = structuredClone(capture)
   payload.body.model = 'unpriced-browser-model'
+  payload.response.model = 'unpriced-browser-model'
   const response = await request.post('/api/ingest', { data: payload })
   expect(response.ok()).toBe(true)
   const summary = await (await request.get('/api/requests?summary=true')).json()

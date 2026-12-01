@@ -3,10 +3,9 @@ import { countTokens } from "./tokenizer.js";
 /**
  * Approximate token cost for a single image.
  *
- * Anthropic charges based on image dimensions (~1,600 tokens per 512x512 tile).
- * Since we don't decode image data, we use a conservative flat estimate of 1,600
- * tokens (one tile). Most screenshots cost 2,000-6,400 tokens, so this slightly
- * under-counts but is far better than stringifying megabytes of base64.
+ * Flat heuristic when dimensions, model, and provider image accounting are
+ * unavailable. This is not a provider tile formula or an accuracy guarantee.
+ * API-reported usage corrects totals, not the estimated image composition.
  */
 const IMAGE_TOKEN_ESTIMATE = 1_600;
 
@@ -20,7 +19,13 @@ const IMAGE_TOKEN_ESTIMATE = 1_600;
 function isImageBlock(val: unknown): val is Record<string, unknown> {
   if (!val || typeof val !== "object" || Array.isArray(val)) return false;
   const obj = val as Record<string, unknown>;
-  if (obj.type === "image" || obj.type === "image_url") return true;
+  if (
+    obj.type === "image" ||
+    obj.type === "image_url" ||
+    obj.type === "input_image"
+  ) {
+    return true;
+  }
   if (obj.inlineData || obj.fileData) return true;
   return false;
 }
@@ -32,11 +37,11 @@ function isImageBlock(val: unknown): val is Record<string, unknown> {
  * arrays, tool_result content arrays, Gemini parts). Image blocks are replaced with
  * a sentinel so the rest of the structure is still counted.
  */
-function stripImageData(val: unknown): unknown {
+function stripImageData(val: unknown, geminiPart = false): unknown {
   if (!val || typeof val !== "object") return val;
 
   if (Array.isArray(val)) {
-    return val.map(stripImageData);
+    return val.map((item) => stripImageData(item, geminiPart));
   }
 
   // Image block: return a lightweight placeholder
@@ -48,27 +53,35 @@ function stripImageData(val: unknown): unknown {
   }
 
   const obj = val as Record<string, unknown>;
-
-  // tool_result blocks can nest image blocks inside their content array
-  if (obj.type === "tool_result" && Array.isArray(obj.content)) {
-    return { ...obj, content: obj.content.map(stripImageData) };
-  }
-
-  // Gemini turn: parts array may contain inlineData
-  if (Array.isArray(obj.parts)) {
-    return { ...obj, parts: obj.parts.map(stripImageData) };
-  }
-
-  return obj;
+  // Only provider metadata is opaque. A signing tool's ordinary JSON fields
+  // named signature or encrypted_content are still part of the visible prompt.
+  const openaiReasoning = obj.type === "reasoning" || obj.type === "compaction";
+  const geminiThinking = geminiPart || obj.thought === true;
+  return Object.fromEntries(
+    Object.entries(obj)
+      .filter(
+        ([key]) =>
+          !(openaiReasoning && key === "encrypted_content") &&
+          !(obj.type === "thinking" && key === "signature") &&
+          !(geminiThinking && key === "thoughtSignature") &&
+          !(obj.type === "redacted_thinking" && key === "data"),
+      )
+      .map(([key, value]) => {
+        const parts =
+          key === "parts" && (obj.role === "model" || obj.role === "user");
+        return [key, stripImageData(value, parts)];
+      }),
+  );
 }
 
 /**
  * Token estimator used throughout Context Lens.
  *
- * When the tiktoken-based tokenizer is initialized (analysis server),
- * uses accurate BPE tokenization for the given model. Falls back to
- * `ceil(chars / 4)` when the tokenizer hasn't loaded yet or for
- * unknown models.
+ * Uses BPE text counts with the tokenizer's verified or surrogate encoding.
+ * Before initialization, uses `ceil(chars / 4)`. JSON framing is only a
+ * structural heuristic, not the provider's rendered prompt format.
+ * Opaque reasoning/signatures are excluded, not measured as plaintext.
+ * Provider usage can correct totals without validating category proportions.
  *
  * For image content blocks, uses a fixed per-image estimate instead
  * of stringifying base64 data.
@@ -118,17 +131,11 @@ function countImages(val: unknown): number {
 
   const obj = val as Record<string, unknown>;
 
-  // Check nested content in tool_result blocks
-  if (obj.type === "tool_result" && Array.isArray(obj.content)) {
-    return countImages(obj.content);
+  let count = 0;
+  for (const value of Object.values(obj)) {
+    count += countImages(value);
   }
-
-  // Check Gemini parts
-  if (Array.isArray(obj.parts)) {
-    return countImages(obj.parts);
-  }
-
-  return 0;
+  return count;
 }
 
 /**
