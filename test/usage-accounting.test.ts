@@ -327,6 +327,13 @@ describe("provider usage accounting", () => {
           expected = 0;
         }
         assert.equal(entry.contextInfo.totalTokens, expected);
+        assert.equal(
+          entry.composition.reduce((sum, part) => sum + part.tokens, 0),
+          expected,
+        );
+        if (actual) {
+          assert.ok(entry.composition.every((part) => part.pct === 0));
+        }
         assert.equal(entry.costUsd, estimateCost("gpt-4o", expected, 0));
         assert.equal(
           (await store.getExportRecord(entry, "standard")).gen_ai.usage
@@ -342,6 +349,57 @@ describe("provider usage accounting", () => {
           actual,
         );
         assert.equal(loaded.contextInfo.totalTokens, expected);
+        assert.deepEqual(loaded.composition, entry.composition);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  for (const costUsd of [0.125, null]) {
+    it(`repairs persisted zero-usage composition without repricing ${costUsd}`, () => {
+      const { dir, stateFile, options, store } = temporaryStore();
+      try {
+        const context = parseContextInfo(
+          "openai",
+          { model: "gpt-4o", input: "Synthetic context" },
+          "responses",
+        );
+        const estimated = context.totalTokens;
+        assert.ok(estimated > 0);
+        store.storeRequest(
+          context,
+          { usage: { input_tokens: 0, output_tokens: 0 } },
+          "fixture",
+        );
+        const lines = readFileSync(stateFile, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        const saved = lines.find((line) => line.type === "entry").data;
+        saved.costUsd = costUsd;
+        saved.composition = [
+          { category: "other", tokens: estimated, pct: 100, count: 1 },
+        ];
+        writeFileSync(
+          stateFile,
+          `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`,
+        );
+
+        const restored = new Store(options);
+        restored.loadState();
+        const [loaded] = restored.getCapturedRequests();
+        assert.equal(loaded.contextInfo.totalTokens, 0);
+        assert.deepEqual(loaded.composition, [
+          { category: "other", tokens: 0, pct: 0, count: 1 },
+        ]);
+        assert.equal(loaded.costUsd, costUsd);
+
+        const reloaded = new Store(options);
+        reloaded.loadState();
+        const [again] = reloaded.getCapturedRequests();
+        assert.deepEqual(again.composition, loaded.composition);
+        assert.equal(again.costUsd, costUsd);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

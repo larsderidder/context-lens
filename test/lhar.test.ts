@@ -497,13 +497,19 @@ describe("normalizeComposition", () => {
     assert.equal(comp.length, 0);
   });
 
-  it("handles zero authoritative", () => {
-    const comp: CompositionEntry[] = [
-      { category: "system_prompt", tokens: 100, pct: 100, count: 1 },
-    ];
-    normalizeComposition(comp, 0); // should not throw or divide by zero
-    assert.equal(comp.length, 1);
-  });
+  for (const tokens of [100, 0]) {
+    it(`clears tokens and stale percentages for an authoritative zero (${tokens} estimated per category)`, () => {
+      const comp: CompositionEntry[] = [
+        { category: "system_prompt", tokens, pct: 50, count: 1 },
+        { category: "user_text", tokens, pct: 50, count: 2 },
+      ];
+      normalizeComposition(comp, 0);
+      assert.deepEqual(comp, [
+        { category: "system_prompt", tokens: 0, pct: 0, count: 1 },
+        { category: "user_text", tokens: 0, pct: 0, count: 2 },
+      ]);
+    });
+  }
 
   it("handles zero rawSum (all token counts are 0)", () => {
     const comp: CompositionEntry[] = [

@@ -1138,9 +1138,12 @@ export class Store {
       const actual =
         usage.contextInputTokens ??
         usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
+      const staleZeroComposition =
+        actual === 0 &&
+        entry.composition.some((part) => part.tokens !== 0 || part.pct !== 0);
       if (
         (usage.hasInputTokens || actual > 0) &&
-        actual !== entry.contextInfo.totalTokens
+        (actual !== entry.contextInfo.totalTokens || staleZeroComposition)
       ) {
         rescaleContextTokens(entry.contextInfo, actual);
         normalizeComposition(entry.composition, actual);
