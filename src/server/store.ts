@@ -16,6 +16,7 @@ import {
   extractToolsUsed,
   extractWorkingDirectory,
   getContextLimit,
+  isWarmupRequest,
   PROVIDER_NAMES,
   rescaleContextTokens,
   scanSecurity,
@@ -266,13 +267,15 @@ export class Store {
       const usageFixups = this.normalizeRetainedOpenaiUsage();
       const usageTokenFixups = this.backfillTotalTokensFromUsage();
       const contextLimitFixups = this.restoreContextLimits();
+      const responseFixups = this.restoreResponseMetadata();
       this.backfillHealthScores();
       if (
         migrated > 0 ||
         tokenFixups > 0 ||
         contextLimitFixups > 0 ||
         usageFixups > 0 ||
-        usageTokenFixups > 0
+        usageTokenFixups > 0 ||
+        responseFixups > 0
       ) {
         this.saveState();
       }
@@ -282,6 +285,140 @@ export class Store {
       // Sync tags: remove tags for conversations that no longer exist
       this.tagsStore.syncTags(new Set(this.conversations.keys()));
     }
+  }
+
+  /** Restore response links and prewarms only from retained protocol evidence. */
+  private restoreResponseMetadata(): number {
+    let restored = 0;
+    for (const entry of this.capturedRequests) {
+      if (
+        (entry.contextInfo.apiFormat !== "responses" &&
+          entry.contextInfo.apiFormat !== "chatgpt-backend") ||
+        (entry.isWarmup !== undefined &&
+          entry.responseId !== undefined &&
+          entry.previousResponseId !== undefined)
+      ) {
+        continue;
+      }
+      try {
+        const detail = JSON.parse(
+          fs.readFileSync(
+            path.join(this.detailDir, `${entry.id}.json`),
+            "utf8",
+          ),
+        );
+        const retained = parseRetainedExportRecord(detail.exportRecord);
+        if (!retained) {
+          continue;
+        }
+        const body = retained.raw.request_body;
+        let changed = false;
+        if (body) {
+          if (entry.isWarmup === undefined) {
+            entry.isWarmup = isWarmupRequest(entry.contextInfo, body);
+            changed = true;
+          }
+          if (entry.previousResponseId === undefined) {
+            entry.previousResponseId = null;
+            changed = true;
+            if (typeof body.previous_response_id === "string") {
+              entry.previousResponseId = body.previous_response_id;
+            }
+          }
+        }
+        if (
+          entry.responseId === undefined &&
+          retained.raw.response_body !== null
+        ) {
+          let response: unknown = retained.raw.response_body;
+          if (typeof response === "string") {
+            try {
+              response = JSON.parse(response);
+            } catch {
+              response = { streaming: true, chunks: response };
+            }
+          }
+          const responseId = extractResponseId(response);
+          entry.responseId = null;
+          changed = true;
+          if (typeof responseId === "string" && responseId) {
+            entry.responseId = responseId;
+          }
+        }
+        if (changed) {
+          restored++;
+        }
+      } catch {
+        // Missing request evidence leaves existing task and agent identities intact.
+      }
+    }
+    // Parents precede their continuations, including entries at tied timestamps.
+    const chronological = [...this.capturedRequests].sort((a, b) => {
+      const delta = Date.parse(a.timestamp) - Date.parse(b.timestamp);
+      if (delta !== 0) {
+        return delta;
+      }
+      return a.id - b.id;
+    });
+    const responseIndex = new Map<string, CapturedEntry[]>();
+    for (const entry of chronological) {
+      if (this.inheritResponseAgent(entry, responseIndex)) {
+        restored++;
+      }
+      if (entry.responseId && entry.conversationId) {
+        this.responseIdToConvo.set(entry.responseId, entry.conversationId);
+      }
+      if (entry.responseId) {
+        const parents = responseIndex.get(entry.responseId) ?? [];
+        parents.push(entry);
+        responseIndex.set(entry.responseId, parents);
+      }
+    }
+    return restored;
+  }
+
+  /** A verified response link continues that agent, not the delta's user text. */
+  private inheritResponseAgent(
+    entry: CapturedEntry,
+    responseIndex?: ReadonlyMap<string, readonly CapturedEntry[]>,
+  ): boolean {
+    if (
+      !entry.previousResponseId ||
+      !entry.conversationId ||
+      entry.isWarmup ||
+      (entry.contextInfo.apiFormat !== "responses" &&
+        entry.contextInfo.apiFormat !== "chatgpt-backend")
+    ) {
+      return false;
+    }
+    let candidates: readonly CapturedEntry[] = this.capturedRequests;
+    if (responseIndex) {
+      candidates = responseIndex.get(entry.previousResponseId) ?? [];
+    }
+    const parents = candidates.filter((candidate) => {
+      return (
+        candidate.id !== entry.id &&
+        candidate.responseId === entry.previousResponseId &&
+        candidate.conversationId === entry.conversationId &&
+        candidate.contextInfo.provider === entry.contextInfo.provider &&
+        (candidate.contextInfo.apiFormat === "responses" ||
+          candidate.contextInfo.apiFormat === "chatgpt-backend") &&
+        !candidate.isWarmup
+      );
+    });
+    if (parents.length !== 1) {
+      return false;
+    }
+    const parent = parents[0];
+    const changed =
+      entry.agentKey !== parent.agentKey ||
+      entry.agentLabel !== parent.agentLabel;
+    entry.agentKey = parent.agentKey;
+    entry.agentLabel = parent.agentLabel;
+    if (changed) {
+      entry.healthScore = null;
+    }
+    return changed;
   }
 
   // Store captured request
@@ -299,7 +436,19 @@ export class Store {
       contextInfo,
       rawBody ?? null,
     );
-    const responseId = extractResponseId(responseData);
+    const parsedResponseId = extractResponseId(responseData);
+    let responseId: string | null = null;
+    if (typeof parsedResponseId === "string" && parsedResponseId) {
+      responseId = parsedResponseId;
+    }
+    let previousResponseId: string | null = null;
+    if (
+      (contextInfo.apiFormat === "responses" ||
+        contextInfo.apiFormat === "chatgpt-backend") &&
+      typeof rawBody?.previous_response_id === "string"
+    ) {
+      previousResponseId = rawBody.previous_response_id;
+    }
 
     const fingerprint = computeFingerprint(
       contextInfo,
@@ -504,6 +653,9 @@ export class Store {
       conversationId,
       agentKey,
       agentLabel,
+      isWarmup: isWarmupRequest(contextInfo, rawBody),
+      responseId,
+      previousResponseId,
       httpStatus: meta?.httpStatus ?? null,
       timings: meta?.timings ?? null,
       requestBytes: meta?.requestBytes ?? 0,
@@ -518,6 +670,7 @@ export class Store {
       securityAlerts: [],
       outputSecurityAlerts: [],
     };
+    this.inheritResponseAgent(entry);
 
     // Compute health score
     const sameConvo = conversationId

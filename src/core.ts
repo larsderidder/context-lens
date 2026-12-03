@@ -14,6 +14,7 @@ export {
   extractToolsUsed,
   extractUserPrompt,
   extractWorkingDirectory,
+  isWarmupRequest,
 } from "./core/conversation.js";
 export { sumCosts } from "./core/cost.js";
 
