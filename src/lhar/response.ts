@@ -45,7 +45,20 @@ function applyGeminiUsage(
   const prompt = usageMetadata.promptTokenCount;
   const cached = usageMetadata.cachedContentTokenCount;
   const toolPrompt = usageMetadata.toolUsePromptTokenCount;
-  if (prompt != null || cached != null || toolPrompt != null) {
+  const initialPrompt = usageMetadata.initialPromptTokenCount;
+  const hasInitialPrompt =
+    typeof initialPrompt === "number" &&
+    Number.isFinite(initialPrompt) &&
+    initialPrompt >= 0;
+  if (hasInitialPrompt) {
+    accumulator.geminiInitialPromptTokens = initialPrompt;
+  }
+  if (
+    prompt != null ||
+    cached != null ||
+    toolPrompt != null ||
+    hasInitialPrompt
+  ) {
     const total = prompt ?? accumulator.geminiPromptTokens ?? 0;
     accumulator.geminiPromptTokens = total;
     accumulator.geminiToolTokens =
@@ -55,7 +68,7 @@ function applyGeminiUsage(
       0,
       total + accumulator.geminiToolTokens - result.cacheReadTokens,
     );
-    result.contextInputTokens = usageMetadata.initialPromptTokenCount ?? total;
+    result.contextInputTokens = accumulator.geminiInitialPromptTokens ?? total;
     result.hasInputTokens ||= prompt != null;
   }
   result.thinkingTokens =
@@ -79,6 +92,7 @@ interface UsageAccumulator {
   openai?: boolean;
   geminiToolTokens?: number;
   geminiPromptTokens?: number;
+  geminiInitialPromptTokens?: number;
 }
 
 /**

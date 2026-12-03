@@ -230,6 +230,7 @@ describe("refreshed provider usage contracts", () => {
       {
         usageMetadata: {
           promptTokenCount: 1000,
+          initialPromptTokenCount: 1000,
           cachedContentTokenCount: 200,
           toolUsePromptTokenCount: 50,
           candidatesTokenCount: 20,
@@ -238,15 +239,16 @@ describe("refreshed provider usage contracts", () => {
       },
       {
         usageMetadata: {
+          promptTokenCount: 7000,
           candidatesTokenCount: 40,
           thoughtsTokenCount: 60,
-          totalTokenCount: 1150,
+          totalTokenCount: 7150,
         },
       },
       { usageMetadata: {} },
     ]);
     const usage = parseResponseUsage(data);
-    assert.equal(usage.inputTokens, 850);
+    assert.equal(usage.inputTokens, 6850);
     assert.equal(usage.contextInputTokens, 1000);
     assert.equal(usage.outputTokens, 40);
     assert.equal(usage.billedOutputTokens, 100);
@@ -281,7 +283,7 @@ describe("refreshed provider usage contracts", () => {
         "fixture",
         body,
       );
-      const expectedCost = estimateCost(body.model, 850, 100, 200);
+      const expectedCost = estimateCost(body.model, 6850, 100, 200);
       assert.equal(entry.contextInfo.totalTokens, 1000);
       assert.equal(entry.costUsd, expectedCost);
       const restored = new Store(options);
@@ -298,6 +300,58 @@ describe("refreshed provider usage contracts", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  for (const testCase of [
+    {
+      name: "uses a Gemini initial prompt supplied without other input counters",
+      snapshots: [
+        { promptTokenCount: 7000 },
+        { initialPromptTokenCount: 1000 },
+      ],
+      context: 1000,
+      input: 7000,
+    },
+    {
+      name: "retains an explicit zero Gemini initial prompt after a correction",
+      snapshots: [
+        { promptTokenCount: 7000, initialPromptTokenCount: 1000 },
+        { initialPromptTokenCount: 0 },
+        { promptTokenCount: 8000 },
+      ],
+      context: 0,
+      input: 8000,
+    },
+    {
+      name: "updates Gemini context from prompt snapshots when no initial count is supplied",
+      snapshots: [{ promptTokenCount: 1000 }, { promptTokenCount: 7000 }],
+      context: 7000,
+      input: 7000,
+    },
+    {
+      name: "ignores invalid Gemini initial counts without losing an earlier valid count",
+      snapshots: [
+        { promptTokenCount: 7000, initialPromptTokenCount: 1000 },
+        { promptTokenCount: 8000, initialPromptTokenCount: -1 },
+      ],
+      context: 1000,
+      input: 8000,
+    },
+  ]) {
+    it(testCase.name, () => {
+      for (const data of [
+        stream(testCase.snapshots.map((usageMetadata) => ({ usageMetadata }))),
+        stream(
+          testCase.snapshots.map((usageMetadata) => ({
+            response: { usageMetadata },
+          })),
+        ),
+      ]) {
+        const usage = parseResponseUsage(data);
+        assert.equal(usage.contextInputTokens, testCase.context);
+        assert.equal(usage.inputTokens, testCase.input);
+      }
+    });
+  }
 });
 
 describe("PPQ public pricing contract", () => {
