@@ -6,6 +6,7 @@ import { join } from "node:path";
 const home = mkdtempSync(join(tmpdir(), "context-lens-test-home-"));
 process.env.HOME = home;
 process.env.USERPROFILE = home;
+delete process.env.CONTEXT_LENS_MITM_PORT;
 process.once("exit", () => {
   rmSync(home, { recursive: true, force: true });
 });
