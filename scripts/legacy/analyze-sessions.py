@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Analyze Context Lens session data and produce summary statistics."""
+"""Analyze legacy Context Lens JSONL session data and produce summary statistics."""
 
 import json
 import glob
 import os
 import sys
 
-DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
+DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "data")
 
 def categorize_block(role, block_type):
     if block_type == "thinking":

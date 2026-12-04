@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Test security scanning via the ingest endpoint.
-# Usage: ./test-security.sh [webui-port]
+# Usage: ./scripts/test-security.sh [webui-port]
 #   Start Context Lens first: npx context-lens
 #   Then run this script in another terminal.
 #   The Web UI / API runs on port 4041 by default (proxy is 4040).

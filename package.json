@@ -43,11 +43,7 @@
     "schema/",
     "ui/dist/",
     "mitm_addon.py",
-    "screenshot-overview.png",
-    "sessions-screenshot.png",
-    "messages-screenshot.png",
-    "timeline-screenshot.png",
-    "findings-screenshot.png"
+    "docs/images/"
   ],
   "keywords": [
     "llm",

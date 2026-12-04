@@ -1,10 +1,12 @@
 #!/bin/bash
 
-# Demo script for Context Lens
+# Legacy demo for the single-server build (dist/server.js).
 # This simulates API calls to demonstrate the visualization
 
+REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+
 echo "🔍 Starting Context Lens..."
-node dist/server.js &
+node "$REPO_ROOT/dist/server.js" &
 SERVER_PID=$!
 
 # Wait for server to start
@@ -30,7 +32,7 @@ echo "   ✅ Captured (expected to fail API call, but parsing succeeded)"
 echo "2️⃣  Complex request with system + tools..."
 curl -s http://localhost:4040/v1/messages \
   -H "content-type: application/json" \
-  -d @test-request.json > /dev/null 2>&1
+  -d "@$REPO_ROOT/test/fixtures/demo-request.json" > /dev/null 2>&1
 
 echo "   ✅ Captured (expected to fail API call, but parsing succeeded)"
 
@@ -56,4 +58,4 @@ echo "Press Ctrl+C to stop the server (PID: $SERVER_PID)"
 echo ""
 
 # Keep script running
-wait $SERVER_PID
+wait "$SERVER_PID"

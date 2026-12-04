@@ -1,7 +1,7 @@
 data/
 .aider*
-test-demo.sh
-test-request.json
+scripts/
+test/
 mitm_addon.py
 __pycache__/
 .claude/
