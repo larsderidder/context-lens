@@ -429,7 +429,10 @@ export function getMitmConfig(
   if (Number.isNaN(port)) {
     port = 8080;
   }
-  if (env.CONTEXT_LENS_MITM_PORT !== undefined) {
+  if (env.CONTEXT_LENS_MITM_PORT === "auto") {
+    // Let mitmproxy bind port 0 itself so selection and reservation are atomic.
+    port = 0;
+  } else if (env.CONTEXT_LENS_MITM_PORT !== undefined) {
     const value = env.CONTEXT_LENS_MITM_PORT;
     port = Number(value);
     if (
@@ -439,7 +442,7 @@ export function getMitmConfig(
       port > 65535
     ) {
       throw new Error(
-        "CONTEXT_LENS_MITM_PORT must be an integer from 1 to 65535",
+        'CONTEXT_LENS_MITM_PORT must be an integer from 1 to 65535, or "auto"',
       );
     }
   }

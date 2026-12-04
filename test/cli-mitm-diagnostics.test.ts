@@ -75,7 +75,6 @@ describe("mitmproxy diagnostics", () => {
   it("rejects nonnumeric, fractional and out-of-range ports before filesystem access", (t) => {
     const directory = join(temporaryDirectory(t), "logs");
     for (const port of [
-      0,
       -1,
       65536,
       1.5,
@@ -121,6 +120,16 @@ describe("mitmproxy diagnostics", () => {
       join(home, ".context-lens", "logs", "mitmproxy-65535.log"),
     );
     assert.equal(result.stderr, "");
+  });
+
+  it("keeps automatic listener logs separate between wrapper processes", async (t) => {
+    const directory = temporaryDirectory(t);
+    const diagnostics = new MitmDiagnostics(0, { directory });
+    assert.equal(
+      diagnostics.path,
+      join(directory, `mitmproxy-auto-${process.pid}.log`),
+    );
+    await diagnostics.close();
   });
 
   it("flushes timestamped stream lines, UTF-8 and partial lines with private permissions", async (t) => {

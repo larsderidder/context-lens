@@ -25,6 +25,7 @@ import {
   incrementLockRefCount,
 } from "./cli/lockfile.js";
 import { MitmDiagnostics } from "./cli/mitm-diagnostics.js";
+import { MitmReadiness } from "./cli/mitm-readiness.js";
 import { checkForUpdate } from "./cli/update-check.js";
 import {
   CLI_CONSTANTS,
@@ -194,6 +195,7 @@ if (parsedArgs.commandName === "analyze") {
   let analysisProcess: ChildProcess | null = null;
   let mitmProcess: ChildProcess | null = null;
   let mitmDiagnosticsClosed: Promise<void> | undefined;
+  let stopMitmStartup: (() => void) | undefined;
   let proxyReady = false;
   let analysisReady = false;
   let mitmReady = false;
@@ -378,35 +380,13 @@ if (parsedArgs.commandName === "analyze") {
       return;
     }
 
-    // Pre-flight: check if the mitm port is already in use.
-    // Without this, mitmproxy exits silently and the poll loop connects
-    // to whatever is already on that port, falsely reporting success.
-    const probe = net.connect(
-      { port: mitmConfig.port, host: "localhost" },
-      () => {
-        probe.end();
-        console.error(
-          `\nError: port ${mitmConfig.port} is already in use (mitmproxy cannot bind).`,
-        );
-        console.error(
-          `Set a different port in ~/.context-lens/config.toml:\n\n  [mitm]\n  port = 8082\n`,
-        );
-        cleanup(1);
-      },
-    );
-    probe.on("error", () => {
-      // Port is free, proceed
-      startMitm();
-    });
-    probe.setTimeout(500, () => {
-      probe.destroy();
-      startMitm();
-    });
+    startMitm();
   }
 
   function startMitm(): void {
     const addonPath = mitmConfig.addonPath;
     const diagnostics = new MitmDiagnostics(mitmConfig.port);
+    const readiness = new MitmReadiness();
     console.log(
       "🔒 Starting mitmproxy (forward proxy for HTTPS interception)...",
     );
@@ -415,9 +395,11 @@ if (parsedArgs.commandName === "analyze") {
       [
         "-s",
         addonPath,
+        ...mitmConfig.extraArgs,
+        "--listen-host",
+        "127.0.0.1",
         "--listen-port",
         String(mitmConfig.port),
-        ...mitmConfig.extraArgs,
         "--set",
         "flow_detail=0",
         "--set",
@@ -428,6 +410,7 @@ if (parsedArgs.commandName === "analyze") {
         env: {
           ...process.env,
           PYTHONUNBUFFERED: "1",
+          CONTEXT_LENS_MITM_READY_FILE: readiness.path,
           CONTEXT_LENS_SOURCE: resolveLensSource(
             mitmConfig.lensSource,
             commandName,
@@ -454,27 +437,67 @@ if (parsedArgs.commandName === "analyze") {
         void diagnostics.close().then(resolve, resolve);
       });
     });
+    let startupOutput = "";
+    const startupTimeout = setTimeout(() => {
+      console.error(
+        `mitmproxy did not confirm startup within 15 seconds. See ${diagnostics.path}`,
+      );
+      cleanup(1);
+    }, 15000);
+    const startupPoll = setInterval(() => {
+      if (cleanupDidRun || mitmReady || mitmProcess?.exitCode !== null) {
+        return;
+      }
+      let port: number | undefined;
+      try {
+        port = readiness.readPort(mitmProcess?.pid, mitmConfig.port);
+      } catch (error) {
+        console.error("mitmproxy readiness failed:", (error as Error).message);
+        cleanup(1);
+        return;
+      }
+      if (port === undefined) {
+        return;
+      }
+      stopMitmStartup?.();
+      stopMitmStartup = undefined;
+      mitmConfig.port = port;
+      mitmConfig.proxyUrl = `http://127.0.0.1:${port}`;
+      toolConfig = toMitmToolConfig(toolConfig, mitmConfig);
+      mitmReady = true;
+      startupOutput = "";
+      console.log(`🔒 mitmproxy listening on port ${port}`);
+      startChild();
+    }, 50);
+    stopMitmStartup = () => {
+      clearTimeout(startupTimeout);
+      clearInterval(startupPoll);
+      readiness.close();
+    };
     mitmProcess.stdout?.on("data", (chunk: Buffer) => {
       diagnostics.write("stdout", chunk);
+      if (!mitmReady) {
+        startupOutput = (startupOutput + chunk.toString()).slice(-8192);
+      }
     });
-    // Capture stderr so binding errors ("address already in use") are visible.
-    let mitmStderr = "";
-    if (mitmProcess.stderr) {
-      mitmProcess.stderr.on("data", (chunk: Buffer) => {
-        diagnostics.write("stderr", chunk);
-        if (!mitmReady) {
-          mitmStderr = (mitmStderr + chunk.toString()).slice(-8192);
-        }
-      });
-    }
+    mitmProcess.stderr?.on("data", (chunk: Buffer) => {
+      diagnostics.write("stderr", chunk);
+      if (!mitmReady) {
+        startupOutput = (startupOutput + chunk.toString()).slice(-8192);
+      }
+    });
     mitmProcess.on("error", (err) => {
+      stopMitmStartup?.();
+      stopMitmStartup = undefined;
       console.error("Failed to start mitmproxy:", err.message);
       console.error("Install it: pipx install mitmproxy");
       cleanup(1);
     });
     mitmProcess.on("close", (code) => {
+      stopMitmStartup?.();
+      stopMitmStartup = undefined;
       if (!mitmReady && !captureDetached) {
-        const detail = mitmStderr.trim();
+        const detail = startupOutput.trim();
         if (detail) {
           console.error(`mitmproxy failed to start:\n${detail}`);
         } else {
@@ -483,24 +506,6 @@ if (parsedArgs.commandName === "analyze") {
         cleanup(code || 1);
       }
     });
-    // Poll until mitmproxy is accepting connections
-    const pollMitm = setInterval(() => {
-      const socket = net.connect(
-        { port: mitmConfig.port, host: "localhost" },
-        () => {
-          socket.end();
-          if (!mitmReady) {
-            mitmReady = true;
-            mitmStderr = "";
-            clearInterval(pollMitm);
-            console.log(`🔒 mitmproxy listening on port ${mitmConfig.port}`);
-            startChild();
-          }
-        },
-      );
-      socket.on("error", () => {}); // not ready yet
-      socket.setTimeout(500, () => socket.destroy());
-    }, 200);
   }
   // Start the child command
   function startChild(capture = true): void {
@@ -698,6 +703,8 @@ if (parsedArgs.commandName === "analyze") {
   function cleanup(exitCode: number): void {
     if (cleanupDidRun) return;
     cleanupDidRun = true;
+    stopMitmStartup?.();
+    stopMitmStartup = undefined;
 
     let remainingRefs = 0;
     if (attachedToServers) {

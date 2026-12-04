@@ -70,7 +70,11 @@ export class Diagnostics {
     private readonly warning: string,
     options: DiagnosticOptions = {},
   ) {
-    if (!/^(?:mitmproxy|proxy|analysis)-(?:\d{1,5}|invalid)$/.test(name)) {
+    if (
+      !/^(?:(?:mitmproxy|proxy|analysis)-(?:\d{1,5}|invalid)|mitmproxy-auto-\d{1,10})$/.test(
+        name,
+      )
+    ) {
       throw new RangeError("Invalid diagnostic log name");
     }
     this.maxBytes = options.maxBytes ?? 1024 * 1024;
