@@ -52,6 +52,27 @@ test('the dashboard receives a new session through SSE without reloading', async
   await expect(page.locator('.toolbar')).toContainText('1 req')
 })
 
+test('double-clicking a directory opens its session while a single click expands the row', async ({ page, request }) => {
+  const payload = structuredClone(capture)
+  payload.body.system += '\nPrimary working directory: `/workspace/browser-project`'
+  const response = await request.post('/api/ingest', { data: payload })
+  expect(response.ok()).toBe(true)
+
+  const directory = page.locator('.main-row .col-dir')
+  await expect(directory).toContainText('browser-project')
+  const sessionHref = await page.getByRole('link', { name: 'Open in inspector' }).getAttribute('href')
+  expect(sessionHref).not.toBeNull()
+
+  await directory.click()
+  await expect(page.locator('.main-row')).toHaveClass(/expanded/)
+  await expect(page.locator('.dashboard')).toBeVisible()
+
+  await directory.dblclick()
+  await expect(page.locator('.dashboard')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Overview', exact: true })).toBeVisible()
+  await expect.poll(() => new URL(page.url()).hash).toBe(sessionHref)
+})
+
 test('Codex utilization uses its 500k window on the dashboard and in the inspector', async ({ page, request }) => {
   const response = await request.post('/api/ingest', {
     data: {

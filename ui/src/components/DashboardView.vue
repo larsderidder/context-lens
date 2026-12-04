@@ -360,7 +360,7 @@ function onKeydown(e: KeyboardEvent) {
               <td class="col-model">
                 <span class="model-text">{{ shortModel(s.latestModel) }}</span>
               </td>
-              <td class="col-dir">
+              <td class="col-dir" @dblclick.stop="inspectSession(s.id)">
                 <span class="dir-text" :title="s.workingDirectory ?? ''">{{ compactDir(s.workingDirectory) }}</span>
               </td>
               <td class="col-turns">
