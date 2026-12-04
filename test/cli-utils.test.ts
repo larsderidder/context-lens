@@ -146,6 +146,11 @@ describe("cli-utils", () => {
     assert.ok(mitm.addonPath.endsWith("mitm_addon.py"));
   });
 
+  it("lets mitmproxy allocate a private port for automatic launches", () => {
+    const mitm = getMitmConfig({ CONTEXT_LENS_MITM_PORT: "auto" });
+    assert.equal(mitm.port, 0);
+  });
+
   it("uses a per-launch MITM port for both listener and child proxy URL", () => {
     for (const port of [1, 24082, 65535]) {
       const mitm = getMitmConfig({ CONTEXT_LENS_MITM_PORT: String(port) });

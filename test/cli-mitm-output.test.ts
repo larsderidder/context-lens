@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -16,13 +17,25 @@ import { delimiter, join } from "node:path";
 import { it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-for (const mode of ["flood", "fail", "runtime", "upstream-failure"]) {
+for (const mode of [
+  "flood",
+  "fail",
+  "runtime",
+  "upstream-failure",
+  "auto",
+  "auto-real",
+  "auto-quiet-real",
+  "occupied",
+  "collision",
+  "wrong-pid",
+  "timeout",
+]) {
   it(`handles MITM ${mode} output without blocking or flooding the terminal`, {
     skip: process.platform === "win32",
-    timeout: 15000,
+    timeout: 25000,
   }, async (t) => {
     if (
-      mode === "upstream-failure" &&
+      (mode === "upstream-failure" || mode.endsWith("-real")) &&
       spawnSync("mitmdump", ["--version"]).error
     ) {
       t.skip("mitmproxy is not installed");
@@ -61,12 +74,14 @@ for (const mode of ["flood", "fail", "runtime", "upstream-failure"]) {
     const ports = servers.map(
       (server) => (server.address() as AddressInfo).port,
     );
-    await new Promise<void>((resolve) => servers[2].close(() => resolve()));
+    if (mode !== "occupied") {
+      await new Promise<void>((resolve) => servers[2].close(() => resolve()));
+    }
     await new Promise<void>((resolve) => servers[3].close(() => resolve()));
     const bin = join(home, "bin");
     mkdirSync(bin);
     mkdirSync(join(home, ".context-lens"));
-    if (mode !== "upstream-failure") {
+    if (mode !== "upstream-failure" && !mode.endsWith("-real")) {
       copyFileSync(
         join(process.cwd(), "test/helpers/mitm-output-stub.mjs"),
         join(bin, "mitmdump"),
@@ -79,10 +94,25 @@ for (const mode of ["flood", "fail", "runtime", "upstream-failure"]) {
       copyFileSync(join(process.cwd(), "mitm_addon.py"), addonPath);
       t.after(() => rmSync(addonPath, { force: true }));
     }
+    let extraArgs = "";
+    if (mode === "auto-quiet-real") {
+      extraArgs = '\nextra_args = ["--quiet"]';
+    }
     writeFileSync(
       join(home, ".context-lens/config.toml"),
-      `[proxy]\nport = ${ports[0]}\n[ui]\nport = ${ports[1]}\n[mitm]\nport = ${ports[2]}\n`,
+      `[proxy]\nport = ${ports[0]}\n[ui]\nport = ${ports[1]}\n[mitm]\nport = ${ports[2]}\n${extraArgs}\n`,
     );
+    const env: NodeJS.ProcessEnv = {
+      PATH: `${bin}${delimiter}${process.env.PATH}`,
+      HOME: home,
+      USERPROFILE: home,
+      TMPDIR: home,
+      MITM_OUTPUT_MODE: mode,
+      MITM_OUTPUT_PID: pidPath,
+    };
+    if (mode.startsWith("auto")) {
+      env.CONTEXT_LENS_MITM_PORT = "auto";
+    }
     const child = spawn(
       process.execPath,
       [
@@ -100,14 +130,7 @@ for (const mode of ["flood", "fail", "runtime", "upstream-failure"]) {
         String(ports[3]),
       ],
       {
-        env: {
-          PATH: `${bin}${delimiter}${process.env.PATH}`,
-          HOME: home,
-          USERPROFILE: home,
-          TMPDIR: home,
-          MITM_OUTPUT_MODE: mode,
-          MITM_OUTPUT_PID: pidPath,
-        },
+        env,
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
@@ -123,11 +146,15 @@ for (const mode of ["flood", "fail", "runtime", "upstream-failure"]) {
     child.stderr.on("data", (chunk: Buffer) => {
       output += chunk.toString();
     });
+    let deadline = 10000;
+    if (mode === "timeout") {
+      deadline = 20000;
+    }
     const code = await new Promise<number | null>((resolve, reject) => {
       const timeout = setTimeout(() => {
         child.kill("SIGKILL");
         reject(new Error(`CLI stalled while handling MITM output: ${output}`));
-      }, 10000);
+      }, deadline);
       child.once("error", (error) => {
         clearTimeout(timeout);
         reject(error);
@@ -137,9 +164,20 @@ for (const mode of ["flood", "fail", "runtime", "upstream-failure"]) {
         resolve(status);
       });
     });
-    if (mode === "fail") {
+    if (
+      ["fail", "occupied", "collision", "wrong-pid", "timeout"].includes(mode)
+    ) {
       assert.equal(code, 1, output);
-      assert.match(output, /fixture binding failure/);
+      assert.doesNotMatch(output, /CHILD_STARTED/);
+      if (mode === "occupied") {
+        assert.match(output, /already in use/);
+      } else if (mode === "wrong-pid") {
+        assert.match(output, /Invalid mitmproxy readiness message/);
+      } else if (mode === "timeout") {
+        assert.match(output, /did not confirm startup within 15 seconds/);
+      } else {
+        assert.match(output, /fixture binding failure/);
+      }
     } else {
       assert.equal(code, 17, output);
       assert.match(output, /CHILD_STARTED/);
@@ -170,5 +208,10 @@ for (const mode of ["flood", "fail", "runtime", "upstream-failure"]) {
       assert.doesNotMatch(output, /error establishing server connection/);
     }
     assert.ok(output.length < 20000, "MITM diagnostics must remain bounded");
+    assert.deepEqual(
+      readdirSync(home).filter((name) => name.startsWith("context-lens-mitm-")),
+      [],
+      "startup handshake directories must be removed after success or failure",
+    );
   });
 }

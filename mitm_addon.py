@@ -25,7 +25,7 @@ import json
 import os
 import time
 import urllib.request
-from mitmproxy import http
+from mitmproxy import ctx, http
 
 # WebSocket state: keyed by flow id, stores pending request bodies
 # so we can pair response.create (client) with response.completed (server).
@@ -50,6 +50,33 @@ class _NoIngestRedirect(urllib.request.HTTPRedirectHandler):
 
 
 _INGEST_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoIngestRedirect())
+
+
+def running() -> None:
+    """Publish the bound forward-proxy address after mitmproxy starts its listeners."""
+    ready_path = os.environ.get("CONTEXT_LENS_MITM_READY_FILE")
+    if not ready_path:
+        return
+
+    proxyserver = ctx.master.addons.get("proxyserver")
+    addresses = {
+        (address[0], address[1])
+        for server in proxyserver.servers
+        if server.mode.type_name in ("regular", "upstream")
+        for address in server.listen_addrs
+        if address[0] == "127.0.0.1" and 0 < address[1] <= 65535
+    }
+    if len(addresses) != 1:
+        raise RuntimeError("Expected one loopback forward-proxy listener")
+
+    host, port = addresses.pop()
+    payload = {"version": 1, "pid": os.getpid(), "host": host, "port": port}
+    temporary_path = ready_path + ".tmp"
+    # The CLI owns a private directory. Rename only after the whole record is written.
+    fd = os.open(temporary_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as ready_file:
+        json.dump(payload, ready_file)
+    os.replace(temporary_path, ready_path)
 
 
 def _post_capture(payload: bytes) -> None:

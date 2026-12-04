@@ -19,6 +19,7 @@ import types
 
 mitmproxy = types.ModuleType("mitmproxy")
 mitmproxy.http = types.SimpleNamespace(HTTPFlow=object)
+mitmproxy.ctx = types.SimpleNamespace()
 sys.modules["mitmproxy"] = mitmproxy
 
 import mitm_addon

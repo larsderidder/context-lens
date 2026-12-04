@@ -23,8 +23,70 @@ if TYPE_CHECKING:
     import mitm_addon
 else:
     # Only HTTPFlow annotations need mitmproxy; capture delivery uses real urllib.
-    with patch.dict(sys.modules, {"mitmproxy": SimpleNamespace(http=SimpleNamespace(HTTPFlow=object))}):
+    with patch.dict(
+        sys.modules, {"mitmproxy": SimpleNamespace(http=SimpleNamespace(HTTPFlow=object), ctx=SimpleNamespace())}
+    ):
         import mitm_addon
+
+
+class ReadinessTests(unittest.TestCase):
+    """Publish startup state independently of human-readable mitmproxy output."""
+
+    def setUp(self) -> None:
+        """Give each launch its own handshake path and simulated bound listeners."""
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.path = Path(directory) / "ready.json"
+        self.servers = [
+            SimpleNamespace(mode=SimpleNamespace(type_name="regular"), listen_addrs=(("127.0.0.1", 12345),))
+        ]
+        proxyserver = SimpleNamespace(servers=self.servers)
+        master = SimpleNamespace(addons=SimpleNamespace(get=lambda name: proxyserver))
+        self.enterContext(patch.object(mitm_addon.ctx, "master", master, create=True))
+        self.enterContext(patch.dict(os.environ, {"CONTEXT_LENS_MITM_READY_FILE": str(self.path)}))
+
+    def test_publishes_actual_bound_port_with_process_identity(self) -> None:
+        """Report the listener address, not the configured automatic port zero."""
+        mitm_addon.running()
+        self.assertEqual(
+            json.loads(self.path.read_text()),
+            {"version": 1, "pid": os.getpid(), "host": "127.0.0.1", "port": 12345},
+        )
+        self.assertFalse(Path(str(self.path) + ".tmp").exists())
+        if os.name != "nt":
+            self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+
+    def test_manual_launch_does_not_publish_readiness(self) -> None:
+        """Leave manually launched addons unchanged when the CLI supplied no channel."""
+        with patch.dict(os.environ, {"CONTEXT_LENS_MITM_READY_FILE": ""}):
+            mitm_addon.running()
+        self.assertFalse(self.path.exists())
+
+    def test_ignores_non_forward_proxy_listeners(self) -> None:
+        """Allow upstream proxies without mistaking another mode for the forward port."""
+        self.servers[0].mode.type_name = "upstream"
+        self.servers.append(
+            SimpleNamespace(mode=SimpleNamespace(type_name="socks5"), listen_addrs=(("127.0.0.1", 12346),))
+        )
+        mitm_addon.running()
+        self.assertEqual(json.loads(self.path.read_text())["port"], 12345)
+
+    def test_rejects_missing_non_loopback_or_ambiguous_listeners(self) -> None:
+        """Do not announce readiness without one unambiguous loopback forward proxy."""
+        for addresses in ((), (("0.0.0.0", 12345),), (("127.0.0.1", 0),), (("127.0.0.1", 12345), ("127.0.0.1", 12346))):
+            with self.subTest(addresses=addresses):
+                self.servers[0].listen_addrs = addresses
+                with self.assertRaises(RuntimeError):
+                    mitm_addon.running()
+                self.assertFalse(self.path.exists())
+
+    def test_does_not_overwrite_an_existing_temporary_file(self) -> None:
+        """Refuse a reused staging path rather than following or overwriting it."""
+        temporary = Path(str(self.path) + ".tmp")
+        temporary.write_text("existing")
+        with self.assertRaises(FileExistsError):
+            mitm_addon.running()
+        self.assertEqual(temporary.read_text(), "existing")
+        self.assertFalse(self.path.exists())
 
 
 class IngestDeliveryTests(unittest.TestCase):
