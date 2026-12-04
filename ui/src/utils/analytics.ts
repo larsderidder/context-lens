@@ -25,6 +25,7 @@ declare global {
     goatcounter?: {
       count: (opts?: { path?: string; event?: boolean }) => void
       no_onload?: boolean
+      allow_local?: boolean
     }
   }
 }
@@ -48,6 +49,8 @@ export function setAnalyticsConsent(consent: 'granted' | 'denied'): void {
   enabled = consent === 'granted'
   if (enabled) {
     loadScript()
+  } else {
+    pendingEvents = []
   }
 }
 
@@ -57,7 +60,8 @@ function loadScript(): void {
   try {
     // Tell GoatCounter not to auto-count the initial page load —
     // we send synthetic paths, not real URLs (which would leak session IDs).
-    window.goatcounter = { no_onload: true } as typeof window.goatcounter
+    // The local app should count consented visits on localhost too.
+    window.goatcounter = { no_onload: true, allow_local: true } as typeof window.goatcounter
     const s = document.createElement('script')
     s.async = true
     s.src = GOATCOUNTER_SCRIPT

@@ -2,6 +2,21 @@ import type { ApiRequestsResponse, ApiSummaryResponse, ConversationGroup, Contex
 
 const BASE = '' // Vite proxy handles /api/* in dev; same-origin in production
 
+export interface VersionInfo {
+  currentVersion: string
+  latestVersion: string | null
+  updateAvailable: boolean
+}
+
+/** Read the analysis server's shared, daily update check. */
+export async function fetchVersion(): Promise<VersionInfo> {
+  const res = await fetch(`${BASE}/api/version`, { signal: AbortSignal.timeout(3000) })
+  if (!res.ok) {
+    throw new Error(`GET /api/version failed: ${res.status}`)
+  }
+  return res.json()
+}
+
 export async function fetchRequests(): Promise<ApiRequestsResponse> {
   const res = await fetch(`${BASE}/api/requests`)
   if (!res.ok) throw new Error(`GET /api/requests failed: ${res.status}`)

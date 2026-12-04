@@ -13,6 +13,7 @@ it("restores existing routing and removes only capture overrides", () => {
     PATH: "/bin",
     PI_CODING_AGENT_DIR: "/custom/pi",
     https_proxy: "http://localhost:3128",
+    HTTPS_PROXY: "http://localhost:3129",
     NODE_EXTRA_CA_CERTS: "/custom/ca.pem",
     NODE_USE_ENV_PROXY: "0",
   };
@@ -38,6 +39,7 @@ it("restores existing routing and removes only capture overrides", () => {
     certExists: () => true,
   });
   assert.equal(launch.env.https_proxy, "http://localhost:8080");
+  assert.equal(launch.env.HTTPS_PROXY, "http://localhost:8080");
   assert.deepEqual(restoreCaptureEnv(launch.env), original);
 });
 

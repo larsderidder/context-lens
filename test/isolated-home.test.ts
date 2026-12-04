@@ -22,7 +22,12 @@ it("isolates application configuration before importing CLI helpers", () => {
       ],
       {
         encoding: "utf8",
-        env: { ...process.env, HOME: home, USERPROFILE: home },
+        env: {
+          ...process.env,
+          HOME: home,
+          USERPROFILE: home,
+          CONTEXT_LENS_MITM_PORT: "auto",
+        },
       },
     );
     assert.equal(output.trim(), "8080");

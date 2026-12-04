@@ -101,7 +101,10 @@ export function prepareChildLaunch(
       for (const key of Object.keys(env)) {
         if (env[key] === "[CA_CERT_PATH]") env[key] = certPath;
       }
-      if (platform === "darwin" && options.commandName === "codex") {
+      if (
+        platform === "darwin" &&
+        (options.commandName === "codex" || options.commandName === "agy")
+      ) {
         mitmCertWarningPath = certPath;
       }
     } else {

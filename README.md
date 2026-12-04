@@ -6,7 +6,7 @@
 
 See what's actually filling your context window. Context Lens is a local proxy that captures LLM API calls from your coding tools and shows you a composition breakdown: what percentage is system prompts, tool definitions, conversation history, tool results, thinking blocks. It answers the question every developer asks: "why is this session so expensive?"
 
-Works with Claude Code, Codex, Gemini CLI, Cline, Aider, Pi, and anything else that talks to OpenAI/Anthropic/Google APIs. No code changes needed.
+Works with Claude Code, Codex, Antigravity CLI (`agy`), Gemini CLI, Cline, Aider, Pi, and anything else that talks to OpenAI/Anthropic/Google APIs. No code changes needed.
 
 **Using AI coding tools across a team?** Token costs compound fast when every developer runs agents all day. Context Lens gives you per-session visibility into where the budget goes: which tools, which patterns, which sessions are outliers. Export sessions as [LHAR](docs/LHAR.md) to share and compare. Team dashboards are on the roadmap; if that's relevant for you, [open an issue](https://github.com/larsderidder/context-lens/issues) or watch this repo.
 
@@ -27,6 +27,7 @@ npm install -g context-lens
 ```bash
 context-lens claude
 context-lens codex
+context-lens agy
 context-lens gemini
 context-lens cline
 context-lens aider --model claude-sonnet-4
@@ -181,6 +182,7 @@ services:
 | **Anthropic** | Reverse Proxy | ✅ Stable | `ANTHROPIC_BASE_URL` |
 | **OpenAI** | Reverse Proxy | ✅ Stable | `OPENAI_BASE_URL` |
 | **Google Gemini** | Reverse Proxy | 🧪 Experimental | `GOOGLE_GEMINI_BASE_URL` |
+| **Antigravity CLI (`agy`)** | MITM Proxy | Experimental | `HTTPS_PROXY` + `SSL_CERT_FILE` |
 | **ChatGPT (Subscription)** | MITM Proxy | ✅ Stable | `https_proxy` |
 | **Cline** | MITM Proxy | ✅ Stable | `https_proxy` + `NODE_EXTRA_CA_CERTS` |
 | **Pi Coding Agent** | Reverse Proxy (temporary per-run config) | ✅ Stable | `PI_CODING_AGENT_DIR` (set by wrapper) |
@@ -273,6 +275,18 @@ To always redact, set it in `~/.context-lens/config.toml`:
 [proxy]
 redact = "secrets"
 ```
+
+### Antigravity CLI
+
+Run the installed `agy` CLI through mitmproxy:
+
+```bash
+pipx install mitmproxy
+context-lens agy
+context-lens agy --continue
+```
+
+The wrapper sets the HTTPS proxy and CA certificate for the child process, preserving your account, model selection, and endpoint settings. Google inference calls are captured under source `agy`; login, quota, and control requests pass through without becoming captures. Inherited `NO_PROXY` and `no_proxy` exclusions still apply; remove matching Google or custom endpoint exclusions if calls bypass capture.
 
 ### OpenCode
 

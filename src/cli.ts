@@ -644,10 +644,8 @@ if (parsedArgs.commandName === "analyze") {
     }
   }
 
-  // On macOS, Codex uses rustls with native-roots (the system Keychain) and
-  // completely ignores SSL_CERT_FILE. If the mitmproxy CA cert is not trusted
-  // in the Keychain, Codex will fail to connect through mitmproxy with a
-  // "stream disconnected before completion" error. Check and warn.
+  // Codex and Go clients on macOS use the system Keychain for TLS roots.
+  // Setting SSL_CERT_FILE alone does not establish trust there.
   function warnIfMitmCertNotTrustedMacOs(certPath: string): void {
     try {
       // `security verify-cert` exits 0 when the cert chain is trusted by macOS.
@@ -659,7 +657,7 @@ if (parsedArgs.commandName === "analyze") {
           "\n⚠️  mitmproxy CA cert is not trusted in the macOS Keychain.",
         );
         console.error(
-          "   Codex uses the system certificate store (not SSL_CERT_FILE).",
+          `   ${commandName} uses the system certificate store (not SSL_CERT_FILE).`,
         );
         console.error("   Run this once to trust it, then retry:");
         console.error(

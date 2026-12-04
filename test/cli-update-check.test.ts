@@ -17,4 +17,15 @@ describe("cli update check helpers", () => {
     assert.equal(isNewerVersion("1.2.3", "1.2.3"), false);
     assert.equal(isNewerVersion("1.2.2", "1.2.3"), false);
   });
+
+  it("only advertises valid stable releases, including numeric multi-digit versions", () => {
+    assert.equal(isNewerVersion("1.10.0", "1.9.9"), true);
+    assert.equal(isNewerVersion("1.9.0", "1.10.0"), false);
+    assert.equal(isNewerVersion("1.2.3", "1.2.3-beta.1"), true);
+    assert.equal(isNewerVersion("1.2.3", "1.2.3+local"), false);
+    assert.equal(isNewerVersion("1.2.4-beta.1", "1.2.3"), false);
+    assert.equal(isNewerVersion("bad", "1.2.3"), false);
+    assert.equal(isNewerVersion("1.2.4", "bad"), false);
+    assert.equal(isNewerVersion("1.2.4\\nspoofed notice", "1.2.3"), false);
+  });
 });
