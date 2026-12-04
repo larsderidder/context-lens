@@ -14,6 +14,7 @@ const server = spawn(process.execPath, [entrypoint], {
   env: {
     ...process.env,
     CONTEXT_LENS_BIND_HOST: "127.0.0.1",
+    CONTEXT_LENS_NO_UPDATE_CHECK: "1",
     CONTEXT_LENS_ANALYSIS_PORT: "14042",
     CONTEXT_LENS_CAPTURE_DIR: path.join(dir, "captures"),
     CONTEXT_LENS_DATA_DIR: path.join(dir, "data"),

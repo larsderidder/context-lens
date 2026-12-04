@@ -21,6 +21,7 @@ import type {
   ConversationGroup,
   PrivacyLevel,
 } from "../types.js";
+import { getUpdateInfo } from "../update-check.js";
 import { VERSION } from "../version.generated.js";
 import { ExportArchive } from "./export-archive.js";
 import { projectEntry } from "./projection.js";
@@ -151,6 +152,11 @@ export function createApiApp(store: Store): Hono {
   // --- Health ---
 
   app.get("/health", (c) => c.json({ status: "ok" }));
+
+  app.get("/api/version", async (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json(await getUpdateInfo(VERSION));
+  });
 
   // --- Ingest ---
 

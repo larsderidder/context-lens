@@ -5,6 +5,7 @@ import { fmtCost, shortModel, sourceBadgeClass } from '@/utils/format'
 import { getExportUrl, uploadToContextlensIo, deleteSharedSession } from '@/api'
 import TagEditor from '@/components/TagEditor.vue'
 import PasteModal from '@/components/PasteModal.vue'
+import UpdateNotice from '@/components/UpdateNotice.vue'
 import { scanImport } from '@/api'
 import { trackEvent } from '@/utils/analytics'
 
@@ -266,6 +267,7 @@ function onSessionIdKeydown(e: KeyboardEvent) {
       </svg>
       <span class="brand-text">Context Lens</span>
     </a>
+    <UpdateNotice v-if="!store.isSharedMode" />
 
     <Transition name="session-ctx">
     <div v-if="isInspector && session" class="session-ctx">
