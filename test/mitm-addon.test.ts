@@ -41,41 +41,43 @@ print(json.dumps(mitm_addon.match_request(Flow())))
   });
 });
 
-it("runs the stdlib Python capture-delivery regressions", {
-  timeout: 30000,
-}, (t) => {
-  const root = process.cwd();
-  for (const python of ["python3", "python"]) {
-    const result = spawnSync(
-      python,
-      [
-        "-m",
-        "unittest",
-        "discover",
-        "-s",
-        join(root, "test"),
-        "-p",
-        "test_mitm_ingest.py",
-        "-v",
-      ],
-      { cwd: root, encoding: "utf8", timeout: 20000 },
-    );
-    if (
-      result.error &&
-      "code" in result.error &&
-      result.error.code === "ENOENT"
-    ) {
-      continue;
+for (const suite of ["test_mitm_ingest.py", "test_mitm_agy.py"]) {
+  it(`runs the stdlib Python regressions in ${suite}`, {
+    timeout: 30000,
+  }, (t) => {
+    const root = process.cwd();
+    for (const python of ["python3", "python"]) {
+      const result = spawnSync(
+        python,
+        [
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          join(root, "test"),
+          "-p",
+          suite,
+          "-v",
+        ],
+        { cwd: root, encoding: "utf8", timeout: 20000 },
+      );
+      if (
+        result.error &&
+        "code" in result.error &&
+        result.error.code === "ENOENT"
+      ) {
+        continue;
+      }
+      const diagnostics = [
+        result.error?.message,
+        result.stdout,
+        result.stderr,
+      ].join("\n");
+      assert.ok(!result.error, diagnostics);
+      assert.equal(result.status, 0, diagnostics);
+      assert.match(result.stderr, /Ran [1-9]\d* tests?\b/, diagnostics);
+      return;
     }
-    const diagnostics = [
-      result.error?.message,
-      result.stdout,
-      result.stderr,
-    ].join("\n");
-    assert.ok(!result.error, diagnostics);
-    assert.equal(result.status, 0, diagnostics);
-    assert.match(result.stderr, /Ran [1-9]\d* tests?\b/, diagnostics);
-    return;
-  }
-  t.skip("Python is not installed");
-});
+    t.skip("Python is not installed");
+  });
+}

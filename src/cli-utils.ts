@@ -123,6 +123,14 @@ const TOOL_CONFIG: Record<string, ToolConfig> = {
     serverEnv: {},
     needsMitm: true,
   },
+  agy: {
+    // Antigravity CLI is a Go binary. Intercept HTTPS without changing its
+    // account, selected model, or Google API endpoint configuration.
+    childEnv: {},
+    extraArgs: [],
+    serverEnv: {},
+    needsMitm: true,
+  },
   gemini: {
     childEnv: {
       GOOGLE_GEMINI_BASE_URL: `${PROXY_URL}/gemini/`, // API-key auth path
@@ -365,7 +373,7 @@ export function formatHelpText(): string {
     "  context-lens                 (standalone proxy + UI)",
     "",
     "Tools:",
-    "  claude, codex, gemini/gm, aider, pi, bryti, copilot, cline, opencode",
+    "  claude, codex, agy, gemini/gm, aider, pi, bryti, copilot, cline, opencode",
     "",
     "Commands:",
     "  doctor",
@@ -554,6 +562,8 @@ export function toMitmToolConfig(
     ...toolConfig,
     childEnv: {
       https_proxy: mitmConfig.proxyUrl,
+      // Go's ProxyFromEnvironment prefers uppercase over lowercase.
+      HTTPS_PROXY: mitmConfig.proxyUrl,
       NPM_CONFIG_HTTPS_PROXY: mitmConfig.proxyUrl,
       WSS_PROXY: mitmConfig.proxyUrl,
       NODE_USE_ENV_PROXY: "1",

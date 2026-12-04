@@ -75,6 +75,29 @@ describe("cli-utils", () => {
     );
   });
 
+  it("launches agy through MITM without Gemini CLI base URL overrides", () => {
+    const agy = getToolConfig("agy");
+    assert.equal(agy.needsMitm, true);
+    assert.deepEqual(agy.childEnv, {});
+    assert.deepEqual(agy.extraArgs, []);
+    assert.deepEqual(agy.serverEnv, {});
+
+    const parsed = parseCliArgs([
+      "agy",
+      "--model",
+      "gemini-3.1-pro-preview",
+      "-c",
+    ]);
+    assert.equal(parsed.commandName, "agy");
+    assert.deepEqual(parsed.commandArguments, [
+      "--model",
+      "gemini-3.1-pro-preview",
+      "-c",
+    ]);
+    assert.equal(resolveLensSource("commandName", "agy", {}), "agy");
+    assert.match(formatHelpText(), /\bagy\b/);
+  });
+
   it("parses global flags, aliases, and command args", () => {
     const parsed = parseCliArgs([
       "--privacy=minimal",
@@ -157,6 +180,7 @@ describe("cli-utils", () => {
       assert.equal(mitm.port, port);
       const child = toMitmToolConfig(getToolConfig("pi"), mitm);
       assert.equal(child.childEnv.https_proxy, `http://localhost:${port}`);
+      assert.equal(child.childEnv.HTTPS_PROXY, `http://localhost:${port}`);
       assert.equal(child.childEnv.WSS_PROXY, `http://localhost:${port}`);
     }
   });

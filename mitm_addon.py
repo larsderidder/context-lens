@@ -23,6 +23,7 @@ Environment variables:
 
 import json
 import os
+import re
 import time
 import urllib.request
 from mitmproxy import ctx, http
@@ -108,10 +109,6 @@ CAPTURE_PATTERNS = [
     ("api.openai.com", "/v1/chat/completions", "openai", None),
     # Anthropic API — same: leave source unset for tool detection
     ("api.anthropic.com", "/v1/messages", "anthropic", None),
-    # Gemini API
-    ("generativelanguage.googleapis.com", "/v1", "gemini", None),
-    # Gemini Code Assist / antigravity endpoint
-    ("cloudcode-pa.googleapis.com", "/v1internal:", "gemini", "gemini"),
     # PPQ.ai OpenAI-compatible chat completions
     ("api.ppq.ai", "/chat/completions", "openai", "ppq"),
 ]
@@ -125,10 +122,56 @@ CATCHALL_PATH_PATTERNS = [
 ]
 
 
-def match_request(flow: http.HTTPFlow):
-    """Check if this request matches a known LLM API pattern."""
-    host = flow.request.pretty_host
-    path = flow.request.path
+# AI Code's REST gateways expose Gemini payloads, not their control-plane RPCs.
+GEMINI_CODE_ASSIST_HOSTS = {
+    "cloudcode-pa.googleapis.com",
+    "aicode.googleapis.com",
+    "businessaicode.googleapis.com",
+    "businessaicode.us.rep.googleapis.com",
+    "businessaicode.eu.rep.googleapis.com",
+    "businessaicode.mtls.googleapis.com",
+}
+VERTEX_HOSTS = {
+    "aiplatform.googleapis.com",
+    "aiplatform.us.rep.googleapis.com",
+    "aiplatform.eu.rep.googleapis.com",
+    "aiplatform.mtls.googleapis.com",
+}
+VERTEX_REGIONAL_HOST = re.compile(r"[a-z]+-[a-z]+[0-9]+-aiplatform\.googleapis\.com")
+GEMINI_MODEL_PATH = re.compile(r"/v1(?:beta1?|alpha|main)?/models/[^/:]+:(?:generateContent|streamGenerateContent)")
+AGY_GATEWAY_MODEL_PATH = re.compile(r"(?:/[^/?#]+)*" + GEMINI_MODEL_PATH.pattern)
+VERTEX_MODEL_PATH = re.compile(
+    r"/v1(?:main|beta1?)?/projects/[^/:]+/locations/[^/:]+/publishers/[^/:]+/models/[^/:]+"
+    r":(?:generateContent|streamGenerateContent)"
+)
+GEMINI_CODE_ASSIST_PATH = re.compile(
+    r"/v1(?:internal|main|beta1?|alpha)?(?:/(?:models|experiences)/[^/:]+)?"
+    r":(?:generateContent|streamGenerateContent)"
+)
+
+
+def match_request(flow: http.HTTPFlow) -> tuple[str | None, str | None]:
+    """Check inference paths and service hosts without matching query parameters."""
+    host = flow.request.pretty_host.lower()
+    path = flow.request.path.partition("?")[0]
+    if host in GEMINI_CODE_ASSIST_HOSTS:
+        if GEMINI_CODE_ASSIST_PATH.fullmatch(path) or VERTEX_MODEL_PATH.fullmatch(path):
+            # Keep the legacy Code Assist fallback while allowing header detection.
+            if host == "cloudcode-pa.googleapis.com":
+                return "gemini", CONTEXT_LENS_SOURCE or "gemini"
+            return "gemini", CONTEXT_LENS_SOURCE
+        return None, None
+    if host == "generativelanguage.googleapis.com":
+        if GEMINI_MODEL_PATH.fullmatch(path):
+            return "gemini", CONTEXT_LENS_SOURCE
+        return None, None
+    if host in VERTEX_HOSTS or VERTEX_REGIONAL_HOST.fullmatch(host):
+        if VERTEX_MODEL_PATH.fullmatch(path):
+            return "gemini", CONTEXT_LENS_SOURCE
+        return None, None
+    # agy can use a custom Gemini API endpoint. Observe it without rerouting it.
+    if CONTEXT_LENS_SOURCE == "agy" and AGY_GATEWAY_MODEL_PATH.fullmatch(path):
+        return "gemini", CONTEXT_LENS_SOURCE
     for host_pat, path_pat, provider, source in CAPTURE_PATTERNS:
         if host_pat in host and path_pat in path:
             # CLI-provided tool name overrides per-pattern source so all
@@ -144,6 +187,14 @@ def match_request(flow: http.HTTPFlow):
 
 def _detect_api_format(path: str) -> str:
     """Detect API format from the request path."""
+    path = path.partition("?")[0]
+    if (
+        GEMINI_MODEL_PATH.fullmatch(path)
+        or AGY_GATEWAY_MODEL_PATH.fullmatch(path)
+        or VERTEX_MODEL_PATH.fullmatch(path)
+        or GEMINI_CODE_ASSIST_PATH.fullmatch(path)
+    ):
+        return "gemini"
     if "/backend-api/" in path:
         return "responses"
     if "/responses" in path:

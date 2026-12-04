@@ -46,6 +46,17 @@ The browser suite builds the backend and production UI, then starts an isolated 
 
 For manual testing, `pnpm start` launches the proxy and web UI, then point your tool at `http://localhost:4040`.
 
+### Offline Antigravity CLI smoke test
+
+With `agy` and `mitmdump` installed, run the real CLI against a local synthetic Gemini API:
+
+```bash
+pnpm build:test
+CONTEXT_LENS_TEST_AGY_BINARY="$(command -v agy)" node --import ./test/helpers/isolated-home.mjs --test dist-test/test/agy-cli.test.js
+```
+
+The test uses a temporary home and placeholder API key. Its mitmproxy addon answers every request locally with upstream connections disabled, exercising TLS trust, proxy selection, streaming capture, and header filtering without using your account or calling a model.
+
 ### Startup performance
 
 The analysis server loads the full state from `state.jsonl` on startup. With thousands of entries this file can grow to tens of megabytes, so keep `loadState()` fast. Measure with real data after any changes to the Store or its migrations:
