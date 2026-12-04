@@ -9,14 +9,14 @@ importers:
   .:
     dependencies:
       '@contextio/core':
-        specifier: ^0.5.0
-        version: 0.5.0
+        specifier: ^0.5.1
+        version: 0.5.1
       '@contextio/proxy':
-        specifier: ^0.2.6
-        version: 0.2.6
+        specifier: ^0.2.7
+        version: 0.2.7
       '@contextio/redact':
-        specifier: ^0.3.3
-        version: 0.3.3
+        specifier: ^0.3.4
+        version: 0.3.4
       '@hono/node-server':
         specifier: ^2.1.6
         version: 2.1.8(hono@4.13.18)
@@ -117,15 +117,15 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@contextio/core@0.5.0':
-    resolution: {integrity: sha512-mCt4Sv7AhyJyEv1S9qtEGxIBxl45G5nGiWlae1A/PBGQY7VlJb1kgTqp/yTDSbQp9Qb4YlQBvmWUXVoIP9+VuQ==}
+  '@contextio/core@0.5.1':
+    resolution: {integrity: sha512-iDO9oXKPaCHQwXlSQN0yVAIClmGS1zzvz6XCsncLVHBi3d2jofFs7nZvvIzyroIbczE0EQpEb2uDNuqLbHqGwA==}
 
-  '@contextio/proxy@0.2.6':
-    resolution: {integrity: sha512-R+00pbRj3eEt0tzSUWgPjpZpVH1pGtiFKzbAPONFKCBusQOvcqtmzhvDqglEcafxLh0FiQBcjVuanSAKbkqd1A==}
+  '@contextio/proxy@0.2.7':
+    resolution: {integrity: sha512-Pa5oHdKipyn3RvS6FhW4+X8yWvRUxGzOe/ExEBbjWxZJTO8BorlL0JLQJEHwrAwnxo+MK3G3iOynjtAlJmGHvA==}
     hasBin: true
 
-  '@contextio/redact@0.3.3':
-    resolution: {integrity: sha512-hOmr1XmVUTNot+Mqdn2nhl/vLcgLb0aK8D82Q2XdnyXg92IMdcCfwjvSfPIZAA4X2cqRc79iWc5edS/4C705Rg==}
+  '@contextio/redact@0.3.4':
+    resolution: {integrity: sha512-ZTMjeWuKjXPh04Q2VwLcA2rmPY9LQkSnN4rXTj1A+QCwQo9lZ0Pz3xm3jz3U3+5Aiqw9uswifugG/D+YLjTRHg==}
 
   '@hono/node-server@2.1.8':
     resolution: {integrity: sha512-jdf7FHh6A1lzjpHHQUgxsg2GeER2vMetnAOfeActzcoli6jamlK+NAwL6Dsr5Fl3BS3tYUQzCdtZjU8Qxv7bEA==}
@@ -393,15 +393,15 @@ snapshots:
   '@biomejs/cli-win32-x64@2.6.7':
     optional: true
 
-  '@contextio/core@0.5.0': {}
+  '@contextio/core@0.5.1': {}
 
-  '@contextio/proxy@0.2.6':
+  '@contextio/proxy@0.2.7':
     dependencies:
-      '@contextio/core': 0.5.0
+      '@contextio/core': 0.5.1
 
-  '@contextio/redact@0.3.3':
+  '@contextio/redact@0.3.4':
     dependencies:
-      '@contextio/core': 0.5.0
+      '@contextio/core': 0.5.1
 
   '@hono/node-server@2.1.8(hono@4.13.18)':
     dependencies:

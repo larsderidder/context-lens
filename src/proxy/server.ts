@@ -10,16 +10,19 @@
  * ==============
  * This proxy sees API keys. The only dependencies are @contextio/core and
  * @contextio/proxy, both zero-external-dependency packages you control.
- * The capture layer (capture.ts) and config (config.ts) are local to this
- * directory. Together that is the full auditable surface.
+ * Capture, configuration and pruning are local to this directory. Runtime
+ * logging uses ../service-diagnostics.ts and ../diagnostics.ts, Node built-ins only.
  */
 
 import type { ProxyPlugin } from "@contextio/core";
 import { createProxy } from "@contextio/proxy";
+import { installServiceDiagnostics } from "../service-diagnostics.js";
 
 import { createCaptureIngestor, createCaptureWriter } from "./capture.js";
 import { loadProxyConfig } from "./config.js";
 import { createPrunePlugin } from "./prune.js";
+
+installServiceDiagnostics("proxy");
 
 async function loadRedactPlugin(): Promise<ProxyPlugin | null> {
   const preset = process.env.CONTEXT_LENS_REDACT;

@@ -78,9 +78,9 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
-    "@contextio/core": "^0.5.0",
-    "@contextio/proxy": "^0.2.6",
-    "@contextio/redact": "^0.3.3",
+    "@contextio/core": "^0.5.1",
+    "@contextio/proxy": "^0.2.7",
+    "@contextio/redact": "^0.3.4",
     "@hono/node-server": "^2.1.6",
     "hono": "^4.13.16",
     "js-tiktoken": "^1.0.21",

@@ -16,6 +16,7 @@ import {
   extractToolsUsed,
   extractWorkingDirectory,
   getContextLimit,
+  isWarmupRequest,
   PROVIDER_NAMES,
   rescaleContextTokens,
   scanSecurity,
@@ -266,13 +267,15 @@ export class Store {
       const usageFixups = this.normalizeRetainedOpenaiUsage();
       const usageTokenFixups = this.backfillTotalTokensFromUsage();
       const contextLimitFixups = this.restoreContextLimits();
+      const responseFixups = this.restoreResponseMetadata();
       this.backfillHealthScores();
       if (
         migrated > 0 ||
         tokenFixups > 0 ||
         contextLimitFixups > 0 ||
         usageFixups > 0 ||
-        usageTokenFixups > 0
+        usageTokenFixups > 0 ||
+        responseFixups > 0
       ) {
         this.saveState();
       }
@@ -282,6 +285,140 @@ export class Store {
       // Sync tags: remove tags for conversations that no longer exist
       this.tagsStore.syncTags(new Set(this.conversations.keys()));
     }
+  }
+
+  /** Restore response links and prewarms only from retained protocol evidence. */
+  private restoreResponseMetadata(): number {
+    let restored = 0;
+    for (const entry of this.capturedRequests) {
+      if (
+        (entry.contextInfo.apiFormat !== "responses" &&
+          entry.contextInfo.apiFormat !== "chatgpt-backend") ||
+        (entry.isWarmup !== undefined &&
+          entry.responseId !== undefined &&
+          entry.previousResponseId !== undefined)
+      ) {
+        continue;
+      }
+      try {
+        const detail = JSON.parse(
+          fs.readFileSync(
+            path.join(this.detailDir, `${entry.id}.json`),
+            "utf8",
+          ),
+        );
+        const retained = parseRetainedExportRecord(detail.exportRecord);
+        if (!retained) {
+          continue;
+        }
+        const body = retained.raw.request_body;
+        let changed = false;
+        if (body) {
+          if (entry.isWarmup === undefined) {
+            entry.isWarmup = isWarmupRequest(entry.contextInfo, body);
+            changed = true;
+          }
+          if (entry.previousResponseId === undefined) {
+            entry.previousResponseId = null;
+            changed = true;
+            if (typeof body.previous_response_id === "string") {
+              entry.previousResponseId = body.previous_response_id;
+            }
+          }
+        }
+        if (
+          entry.responseId === undefined &&
+          retained.raw.response_body !== null
+        ) {
+          let response: unknown = retained.raw.response_body;
+          if (typeof response === "string") {
+            try {
+              response = JSON.parse(response);
+            } catch {
+              response = { streaming: true, chunks: response };
+            }
+          }
+          const responseId = extractResponseId(response);
+          entry.responseId = null;
+          changed = true;
+          if (typeof responseId === "string" && responseId) {
+            entry.responseId = responseId;
+          }
+        }
+        if (changed) {
+          restored++;
+        }
+      } catch {
+        // Missing request evidence leaves existing task and agent identities intact.
+      }
+    }
+    // Parents precede their continuations, including entries at tied timestamps.
+    const chronological = [...this.capturedRequests].sort((a, b) => {
+      const delta = Date.parse(a.timestamp) - Date.parse(b.timestamp);
+      if (delta !== 0) {
+        return delta;
+      }
+      return a.id - b.id;
+    });
+    const responseIndex = new Map<string, CapturedEntry[]>();
+    for (const entry of chronological) {
+      if (this.inheritResponseAgent(entry, responseIndex)) {
+        restored++;
+      }
+      if (entry.responseId && entry.conversationId) {
+        this.responseIdToConvo.set(entry.responseId, entry.conversationId);
+      }
+      if (entry.responseId) {
+        const parents = responseIndex.get(entry.responseId) ?? [];
+        parents.push(entry);
+        responseIndex.set(entry.responseId, parents);
+      }
+    }
+    return restored;
+  }
+
+  /** A verified response link continues that agent, not the delta's user text. */
+  private inheritResponseAgent(
+    entry: CapturedEntry,
+    responseIndex?: ReadonlyMap<string, readonly CapturedEntry[]>,
+  ): boolean {
+    if (
+      !entry.previousResponseId ||
+      !entry.conversationId ||
+      entry.isWarmup ||
+      (entry.contextInfo.apiFormat !== "responses" &&
+        entry.contextInfo.apiFormat !== "chatgpt-backend")
+    ) {
+      return false;
+    }
+    let candidates: readonly CapturedEntry[] = this.capturedRequests;
+    if (responseIndex) {
+      candidates = responseIndex.get(entry.previousResponseId) ?? [];
+    }
+    const parents = candidates.filter((candidate) => {
+      return (
+        candidate.id !== entry.id &&
+        candidate.responseId === entry.previousResponseId &&
+        candidate.conversationId === entry.conversationId &&
+        candidate.contextInfo.provider === entry.contextInfo.provider &&
+        (candidate.contextInfo.apiFormat === "responses" ||
+          candidate.contextInfo.apiFormat === "chatgpt-backend") &&
+        !candidate.isWarmup
+      );
+    });
+    if (parents.length !== 1) {
+      return false;
+    }
+    const parent = parents[0];
+    const changed =
+      entry.agentKey !== parent.agentKey ||
+      entry.agentLabel !== parent.agentLabel;
+    entry.agentKey = parent.agentKey;
+    entry.agentLabel = parent.agentLabel;
+    if (changed) {
+      entry.healthScore = null;
+    }
+    return changed;
   }
 
   // Store captured request
@@ -299,7 +436,19 @@ export class Store {
       contextInfo,
       rawBody ?? null,
     );
-    const responseId = extractResponseId(responseData);
+    const parsedResponseId = extractResponseId(responseData);
+    let responseId: string | null = null;
+    if (typeof parsedResponseId === "string" && parsedResponseId) {
+      responseId = parsedResponseId;
+    }
+    let previousResponseId: string | null = null;
+    if (
+      (contextInfo.apiFormat === "responses" ||
+        contextInfo.apiFormat === "chatgpt-backend") &&
+      typeof rawBody?.previous_response_id === "string"
+    ) {
+      previousResponseId = rawBody.previous_response_id;
+    }
 
     const fingerprint = computeFingerprint(
       contextInfo,
@@ -435,6 +584,7 @@ export class Store {
 
     // Validate estimation accuracy before overriding with actuals
     const actualInputTokens =
+      usage.contextInputTokens ??
       usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
     if (usage.hasInputTokens || actualInputTokens > 0) {
       const estimated = contextInfo.totalTokens;
@@ -469,7 +619,7 @@ export class Store {
     if (usage.hasInputTokens) {
       inputTok = usage.inputTokens;
     }
-    const outputTok = usage.outputTokens;
+    const outputTok = usage.billedOutputTokens ?? usage.outputTokens;
     const needsPpqPricing = isSuccessResponse && isPpqTarget(meta?.targetUrl);
     let costUsd: number | null = 0;
     if (needsPpqPricing) {
@@ -477,12 +627,20 @@ export class Store {
       costUsd = null;
     } else if (isSuccessResponse) {
       costUsd = estimateCost(
-        contextInfo.model,
+        usage.model ?? contextInfo.model,
         inputTok,
         outputTok,
         usage.cacheReadTokens,
         usage.cacheWriteTokens,
       );
+      // The installed core estimator has one write rate, not lifetime tiers.
+      // Do not label its short-TTL subtotal as a complete long-TTL bill.
+      if (
+        (usage.cacheWrite1hTokens ?? 0) > 0 ||
+        (usage.cacheWrite12hTokens ?? 0) > 0
+      ) {
+        costUsd = null;
+      }
     }
 
     const entry: CapturedEntry = {
@@ -495,6 +653,9 @@ export class Store {
       conversationId,
       agentKey,
       agentLabel,
+      isWarmup: isWarmupRequest(contextInfo, rawBody),
+      responseId,
+      previousResponseId,
       httpStatus: meta?.httpStatus ?? null,
       timings: meta?.timings ?? null,
       requestBytes: meta?.requestBytes ?? 0,
@@ -509,6 +670,7 @@ export class Store {
       securityAlerts: [],
       outputSecurityAlerts: [],
     };
+    this.inheritResponseAgent(entry);
 
     // Compute health score
     const sameConvo = conversationId
@@ -655,16 +817,7 @@ export class Store {
       this.appendToState(entry, conversationId);
     }
     if (needsPpqPricing) {
-      // PPQ has one input rate; keep its OpenAI input count inclusive of cache.
-      let ppqInputTok = inputTok;
-      if (
-        usage.hasInputTokens &&
-        (contextInfo.provider === "openai" ||
-          contextInfo.provider === "chatgpt")
-      ) {
-        ppqInputTok += usage.cacheReadTokens;
-      }
-      void this.resolvePpqCost(entry, ppqInputTok, outputTok).catch(() => {
+      void this.resolvePpqCost(entry, inputTok, outputTok, usage).catch(() => {
         console.warn("PPQ cost update failed");
       });
     }
@@ -676,14 +829,30 @@ export class Store {
     entry: CapturedEntry,
     inputTokens: number,
     outputTokens: number,
+    usage: ReturnType<typeof parseResponseUsage>,
   ): Promise<void> {
     try {
-      const pricing = await this.ppqPricingLookup(entry.contextInfo.model);
+      const pricing = await this.ppqPricingLookup(
+        usage.model ?? entry.contextInfo.model,
+      );
       // A reset, deletion or eviction may have removed the entry while fetching.
       if (!this.capturedRequests.includes(entry)) {
         return;
       }
-      entry.costUsd = estimatePpqCost(pricing, inputTokens, outputTokens);
+      if (
+        (usage.cacheWrite1hTokens ?? 0) > 0 ||
+        (usage.cacheWrite12hTokens ?? 0) > 0
+      ) {
+        entry.costUsd = null;
+      } else {
+        entry.costUsd = estimatePpqCost(
+          pricing,
+          inputTokens,
+          outputTokens,
+          usage.cacheReadTokens,
+          usage.cacheWriteTokens,
+        );
+      }
     } catch {
       // Custom lookup failures also mean unknown, never generic or zero pricing.
     }
@@ -967,10 +1136,14 @@ export class Store {
     for (const entry of this.capturedRequests) {
       const usage = parseResponseUsage(entry.response);
       const actual =
+        usage.contextInputTokens ??
         usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
+      const staleZeroComposition =
+        actual === 0 &&
+        entry.composition.some((part) => part.tokens !== 0 || part.pct !== 0);
       if (
         (usage.hasInputTokens || actual > 0) &&
-        actual !== entry.contextInfo.totalTokens
+        (actual !== entry.contextInfo.totalTokens || staleZeroComposition)
       ) {
         rescaleContextTokens(entry.contextInfo, actual);
         normalizeComposition(entry.composition, actual);
@@ -1393,6 +1566,12 @@ export class Store {
         cache_read_input_tokens: usage.cacheReadTokens,
         cache_creation_input_tokens: usage.cacheWriteTokens,
         thinking_tokens: usage.thinkingTokens,
+        context_input_tokens: usage.contextInputTokens,
+        billed_output_tokens: usage.billedOutputTokens,
+        cache_write_5m_tokens: usage.cacheWrite5mTokens,
+        cache_write_1h_tokens: usage.cacheWrite1hTokens,
+        cache_write_30m_tokens: usage.cacheWrite30mTokens,
+        cache_write_12h_tokens: usage.cacheWrite12hTokens,
       },
       model: usage.model,
       // Version 1 stores fresh input with additive cache counts.

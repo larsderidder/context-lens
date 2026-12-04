@@ -1,6 +1,20 @@
 import { createHash } from "node:crypto";
 import type { ContextInfo, ParsedMessage } from "../types.js";
 
+/** Identify explicit empty Responses prewarms, not failed or empty task calls. */
+export function isWarmupRequest(
+  contextInfo: ContextInfo,
+  rawBody: Record<string, unknown> | null | undefined,
+): boolean {
+  return (
+    (contextInfo.apiFormat === "responses" ||
+      contextInfo.apiFormat === "chatgpt-backend") &&
+    rawBody?.generate === false &&
+    Array.isArray(rawBody.input) &&
+    rawBody.input.length === 0
+  );
+}
+
 /**
  * Extract readable text from message content.
  *

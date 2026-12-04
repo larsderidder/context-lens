@@ -17,9 +17,12 @@ import { serve } from "@hono/node-server";
 import { initTokenizer } from "../core.js";
 import { Store } from "../server/store.js";
 import { createApp, loadHtmlUI } from "../server/webui.js";
+import { installServiceDiagnostics } from "../service-diagnostics.js";
 import type { PrivacyLevel } from "../types.js";
 import { ingestCapture } from "./ingest.js";
 import { CaptureWatcher } from "./watcher.js";
+
+installServiceDiagnostics("analysis");
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

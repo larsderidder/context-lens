@@ -75,6 +75,10 @@ function buildConversationGroups(store: Store): {
   const grouped = new Map<string, CapturedEntry[]>();
   const ungrouped: CapturedEntry[] = [];
   for (const entry of capturedRequests) {
+    // Prewarms remain available for export, but are not task turns or agents.
+    if (entry.isWarmup) {
+      continue;
+    }
     if (entry.conversationId) {
       if (!grouped.has(entry.conversationId))
         grouped.set(entry.conversationId, []);

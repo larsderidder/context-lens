@@ -240,6 +240,9 @@ describe("mitmproxy diagnostics", () => {
       "\u001b[31mX-Auth-Token: test-color-value\u001b[0m",
       "request /path?key=test-relative-value&ok=1",
       "request /path?%74%6f%6b%65%6e=test-encoded-value",
+      "unlabelled sk-test-provider-credential-value",
+      "unlabelled ghp_testprovidercredentialvalue",
+      "unlabelled eyJ0ZXN0.testpayload.testsignature",
       "normal TLS handshake failed",
     ].join("\n");
     for (const byte of Buffer.from(input)) {
@@ -267,6 +270,9 @@ describe("mitmproxy diagnostics", () => {
       "test-color-value",
       "test-relative-value",
       "test-encoded-value",
+      "sk-test-provider-credential-value",
+      "ghp_testprovidercredentialvalue",
+      "eyJ0ZXN0.testpayload.testsignature",
     ]) {
       assert.ok(!log.includes(sensitive), sensitive);
     }
@@ -351,6 +357,46 @@ describe("mitmproxy diagnostics", () => {
       assert.equal(readFileSync(target, "utf8"), "untouched");
       assert.equal(statSync(target).mode & 0o777, 0o644);
     }
+  });
+
+  it("rejects symlinked log directories without changing their targets", (t) => {
+    const root = temporaryDirectory(t);
+    const target = join(root, "target");
+    mkdirSync(target);
+    const link = join(root, "link");
+    symlinkSync(target, link);
+    expectFailure(link);
+    assert.deepEqual(readdirSync(target), []);
+  });
+
+  it("supports symlinked ancestors used by HOME and system temporary directories", async (t) => {
+    const root = temporaryDirectory(t);
+    const target = join(root, "actual-home");
+    mkdirSync(target);
+    const originalMode = statSync(target).mode;
+    const link = join(root, "home-alias");
+    symlinkSync(target, link);
+    const directory = join(link, ".context-lens", "logs");
+    const diagnostics = new MitmDiagnostics(8080, { directory });
+    diagnostics.write("stderr", Buffer.from("diagnostic through home alias\n"));
+    await diagnostics.close();
+    assert.match(
+      readFileSync(diagnostics.path, "utf8"),
+      /diagnostic through home alias/,
+    );
+    assert.equal(statSync(directory).mode & 0o777, 0o700);
+    assert.equal(statSync(diagnostics.path).mode & 0o777, 0o600);
+    assert.equal(statSync(target).mode, originalMode);
+  });
+
+  it("does not block on FIFO log files", (t) => {
+    const directory = temporaryDirectory(t);
+    const path = join(directory, "mitmproxy-8080.log");
+    const fifo = spawnSync("mkfifo", [path], { encoding: "utf8" });
+    assert.ifError(fifo.error);
+    assert.equal(fifo.status, 0, fifo.stderr);
+    expectFailure(directory);
+    assert.ok(lstatSync(path).isFIFO());
   });
 
   it("rejects hard links and non-regular current logs", (t) => {

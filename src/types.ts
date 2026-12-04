@@ -219,6 +219,11 @@ export interface CapturedEntry {
   conversationId: string | null;
   agentKey: string | null;
   agentLabel: string;
+  /** Explicit non-generating prewarm, retained but not a conversation turn. */
+  isWarmup?: boolean;
+  /** Response identity and request link survive payload compaction. */
+  responseId?: string | null;
+  previousResponseId?: string | null;
   httpStatus: number | null;
   timings: Timings | null;
   requestBytes: number;
@@ -299,6 +304,9 @@ export interface ProjectedEntry {
   conversationId: string | null;
   agentKey: string | null;
   agentLabel: string;
+  isWarmup?: boolean;
+  responseId?: string | null;
+  previousResponseId?: string | null;
   httpStatus: number | null;
   timings: Timings | null;
   requestBytes: number;

@@ -288,8 +288,17 @@ export function normalizeComposition(
   authoritative: number,
 ): void {
   if (composition.length === 0) return;
+  if (authoritative === 0) {
+    for (const entry of composition) {
+      entry.tokens = 0;
+      entry.pct = 0;
+    }
+    return;
+  }
   const rawSum = composition.reduce((s, c) => s + c.tokens, 0);
-  if (rawSum === 0 || authoritative === 0) return;
+  if (rawSum === 0) {
+    return;
+  }
   if (rawSum === authoritative) {
     // Already matches; just recompute pct for consistency
     for (const c of composition) {

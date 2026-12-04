@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { before, describe, it } from "node:test";
+import { CONTEXT_LIMITS, getKnownModels } from "../src/core/models.js";
 import {
   countTokens,
+  getTokenizerPolicy,
   initTokenizer,
   isTokenizerReady,
 } from "../src/core/tokenizer.js";
@@ -9,6 +11,7 @@ import { estimateTokens } from "../src/core/tokens.js";
 
 describe("tokenizer", () => {
   before(async () => {
+    // No provider calls; initialization loads only installed vocabulary files.
     await initTokenizer();
   });
 
@@ -79,6 +82,9 @@ describe("tokenizer", () => {
       "gpt-5",
       "gpt-5-codex",
       "o3",
+      "gpt-4.5-preview",
+      "openai/gpt-5.2-codex",
+      "ft:gpt-4o:synthetic:example",
       "o3-mini",
       "o4-mini",
       "o1",
@@ -92,7 +98,7 @@ describe("tokenizer", () => {
     // Verify all cl100k models produce the same result as the canonical model
     for (const model of cl100kModels) {
       it(`${model} uses cl100k_base`, () => {
-        const text = "Hello, world!";
+        const text = "お誕生日おめでとう";
         assert.equal(
           countTokens(text, model),
           countTokens(text, "claude-sonnet-4"),
@@ -104,7 +110,7 @@ describe("tokenizer", () => {
     // Verify all o200k models produce the same result as the canonical model
     for (const model of o200kModels) {
       it(`${model} uses o200k_base`, () => {
-        const text = "Hello, world!";
+        const text = "お誕生日おめでとう";
         assert.equal(
           countTokens(text, model),
           countTokens(text, "gpt-4o"),
@@ -112,6 +118,51 @@ describe("tokenizer", () => {
         );
       });
     }
+  });
+
+  it("uses discriminating input for the two installed vocabularies", () => {
+    assert.equal(countTokens("お誕生日おめでとう", "gpt-4"), 9);
+    assert.equal(countTokens("お誕生日おめでとう", "gpt-4o"), 8);
+  });
+
+  it("requires an explicit tokenizer policy for every installed catalog/context family", () => {
+    const models = new Set([
+      ...getKnownModels(),
+      ...Object.keys(CONTEXT_LIMITS),
+    ]);
+    const unclassified = [...models].filter(
+      (model) => !getTokenizerPolicy(model),
+    );
+    assert.deepEqual(
+      unclassified,
+      [],
+      "Review new catalog families in src/core/tokenizer.ts; do not silently use a generic fallback",
+    );
+    for (const model of models) {
+      const policy = getTokenizerPolicy(model);
+      assert.ok(policy?.evidence, model);
+      assert.ok(
+        ["verified", "approximate", "unverified"].includes(policy.status),
+        model,
+      );
+    }
+  });
+
+  it("exposes GPT-6 as unverified, proprietary surrogates as approximate, and new families as unclassified", () => {
+    assert.equal(
+      getTokenizerPolicy("openai/gpt-6.1-sol")?.status,
+      "unverified",
+    );
+    assert.equal(
+      getTokenizerPolicy("anthropic/claude-opus-5.5")?.status,
+      "approximate",
+    );
+    assert.equal(getTokenizerPolicy("gpt-5.2-codex")?.status, "verified");
+    assert.equal(getTokenizerPolicy("gpt-7-new"), null);
+    assert.equal(getTokenizerPolicy("gpt-4.9-new"), null);
+    assert.equal(getTokenizerPolicy("o3.1-new"), null);
+    assert.equal(getTokenizerPolicy("not-gpt-4o"), null);
+    assert.equal(getTokenizerPolicy("o300-new"), null);
   });
 
   describe("content types", () => {
@@ -236,6 +287,62 @@ describe("tokenizer", () => {
       const gpt4o = estimateTokens(json, "gpt-4o");
       assert.ok(claude > 0 && claude < json.length);
       assert.ok(gpt4o > 0 && gpt4o < json.length);
+    });
+
+    it("does not count encrypted reasoning or signatures as ordinary text", () => {
+      const visible = {
+        type: "reasoning",
+        summary: [{ type: "summary_text", text: "Visible summary" }],
+      };
+      assert.equal(
+        estimateTokens(
+          { ...visible, encrypted_content: "opaque".repeat(10_000) },
+          "gpt-4o",
+        ),
+        estimateTokens(visible, "gpt-4o"),
+      );
+      assert.equal(
+        estimateTokens({
+          type: "thinking",
+          thinking: "Visible",
+          signature: "opaque".repeat(10_000),
+        }),
+        estimateTokens({ type: "thinking", thinking: "Visible" }),
+      );
+    });
+
+    it("keeps ordinary structured tool-output signature fields in the estimate", () => {
+      const output = {
+        result: { status: "signed", signature: "signed-payload".repeat(100) },
+      };
+      assert.equal(
+        estimateTokens(output, "gpt-4o"),
+        countTokens(JSON.stringify(output), "gpt-4o"),
+      );
+      assert.ok(
+        estimateTokens(output, "gpt-4o") >
+          estimateTokens({ result: { status: "signed" } }, "gpt-4o"),
+      );
+      const ordinary = {
+        encrypted_content: "visible value",
+        thoughtSignature: "visible value",
+      };
+      assert.equal(
+        estimateTokens(ordinary, "gpt-4o"),
+        countTokens(JSON.stringify(ordinary), "gpt-4o"),
+      );
+    });
+
+    it("excludes Gemini signatures only in provider thought/parts metadata", () => {
+      const visible = { role: "model", parts: [{ text: "Visible" }] };
+      const opaque = {
+        role: "model",
+        parts: [{ text: "Visible", thoughtSignature: "opaque".repeat(1000) }],
+      };
+      assert.equal(
+        estimateTokens(opaque, "gemini-2.5-pro"),
+        estimateTokens(visible, "gemini-2.5-pro"),
+      );
     });
   });
 });
