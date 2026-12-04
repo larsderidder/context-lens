@@ -106,6 +106,55 @@ describe('analytics utils', () => {
     expect(appended[0].dataset.goatcounter).toBe('https://contextlens.goatcounter.com/count')
   })
 
+  it('enables localhost counting only after explicit consent', async () => {
+    const { appended, windowObj } = setupDom()
+    const analytics = await import('@/utils/analytics')
+
+    analytics.initAnalytics()
+    expect(appended).toHaveLength(0)
+    expect(windowObj.goatcounter).toBeUndefined()
+
+    analytics.setAnalyticsConsent('granted')
+    expect(windowObj.goatcounter).toMatchObject({ no_onload: true, allow_local: true })
+  })
+
+  it('enables localhost counting for saved granted consent', async () => {
+    const { storage, appended, windowObj } = setupDom()
+    storage.set('context-lens-analytics-consent', 'granted')
+    const analytics = await import('@/utils/analytics')
+
+    analytics.initAnalytics()
+    expect(appended).toHaveLength(1)
+    expect(windowObj.goatcounter).toMatchObject({ no_onload: true, allow_local: true })
+  })
+
+  it('does not load or enable local analytics after denial', async () => {
+    const { storage, appended, windowObj } = setupDom()
+    storage.set('context-lens-analytics-consent', 'denied')
+    const analytics = await import('@/utils/analytics')
+
+    analytics.initAnalytics()
+    analytics.setAnalyticsConsent('denied')
+    analytics.trackPage('dashboard')
+    analytics.trackEvent('export')
+    expect(appended).toHaveLength(0)
+    expect(windowObj.goatcounter).toBeUndefined()
+  })
+
+  it('discards queued events when consent is withdrawn before script loading completes', async () => {
+    const { appended, windowObj } = setupDom()
+    const analytics = await import('@/utils/analytics')
+    analytics.setAnalyticsConsent('granted')
+    analytics.trackPage('dashboard')
+    analytics.setAnalyticsConsent('denied')
+
+    const count = vi.fn()
+    windowObj.goatcounter = { count }
+    appended[0].onload?.()
+    analytics.trackEvent('export')
+    expect(count).not.toHaveBeenCalled()
+  })
+
   it('queues and flushes track calls after script onload', async () => {
     const { appended, windowObj } = setupDom()
     const analytics = await import('@/utils/analytics')
